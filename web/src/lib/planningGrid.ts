@@ -1,0 +1,227 @@
+// Calculs du planning de disponibilités, sans React. La grille est en UTC côté serveur : la case
+// `d × slotCount + r` commence à `gridStart + d jours + r × slotMinutes`. Tout ce qui s'affiche est
+// relu dans le fuseau du navigateur (AD-11).
+
+import type { Planning, PlanningEntry } from "../api/plannings";
+
+const DAY_MS = 86_400_000;
+const MIN_MS = 60_000;
+
+export const DAY_COUNT_MAX = 14;
+export const WEEK_DAYS = 7;
+
+/** Début (ms UTC) de la case `i`. */
+export function cellStart(p: Pick<Planning, "gridStart" | "slotCount" | "slotMinutes">, i: number): number {
+  const d = Math.floor(i / p.slotCount);
+  const r = i % p.slotCount;
+  return Date.parse(p.gridStart) + d * DAY_MS + r * p.slotMinutes * MIN_MS;
+}
+
+export const cellCount = (p: Pick<Planning, "dayCount" | "slotCount">) => p.dayCount * p.slotCount;
+
+function fmt(ms: number, lang: string, options: Intl.DateTimeFormatOptions): string {
+  return new Intl.DateTimeFormat(lang, options).format(new Date(ms));
+}
+
+/** Heure locale « 21:30 ». */
+export function timeLabel(ms: number, lang: string): string {
+  return fmt(ms, lang, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+}
+
+export interface DayHeader {
+  weekday: string;
+  /** Jour et mois (« 28/11 »), absent pour un planning récurrent. */
+  date?: string;
+  /** Libellé complet pour les lecteurs d'écran et l'export. */
+  long: string;
+}
+
+export function dayHeaders(p: Planning, lang: string): DayHeader[] {
+  return Array.from({ length: p.dayCount }, (_, d) => {
+    const ms = cellStart(p, d * p.slotCount);
+    const weekday = fmt(ms, lang, { weekday: "short" });
+    if (p.recurring) return { weekday, long: fmt(ms, lang, { weekday: "long" }) };
+    return {
+      weekday,
+      date: fmt(ms, lang, { day: "2-digit", month: "2-digit" }),
+      long: fmt(ms, lang, { weekday: "long", day: "numeric", month: "long" }),
+    };
+  });
+}
+
+/** Heure locale de chaque rang, lue sur le premier jour. */
+export function rowLabels(p: Planning, lang: string): string[] {
+  return Array.from({ length: p.slotCount }, (_, r) => timeLabel(cellStart(p, r), lang));
+}
+
+/** Nombre d'inscrits disponibles par case. */
+export function counts(p: Planning, entries: PlanningEntry[] = p.entries): number[] {
+  const out = new Array<number>(cellCount(p)).fill(0);
+  for (const e of entries) for (const c of e.cells) if (c >= 0 && c < out.length) out[c] += 1;
+  return out;
+}
+
+export interface Range {
+  day: number;
+  /** Premier rang et rang suivant le dernier. */
+  from: number;
+  to: number;
+}
+
+/** Plages continues d'un ensemble de cases, jour par jour. */
+export function rangesOf(cells: readonly number[], slotCount: number): Range[] {
+  const sorted = [...new Set(cells)].sort((a, b) => a - b);
+  const out: Range[] = [];
+  for (const c of sorted) {
+    const day = Math.floor(c / slotCount);
+    const r = c % slotCount;
+    const last = out[out.length - 1];
+    if (last && last.day === day && last.to === r) last.to = r + 1;
+    else out.push({ day, from: r, to: r + 1 });
+  }
+  return out;
+}
+
+export interface Window {
+  day: number;
+  from: number;
+  to: number;
+  /** Inscrits disponibles sur toute la fenêtre. */
+  entries: PlanningEntry[];
+}
+
+/** Meilleures fenêtres de `length` cases d'un même jour : le plus d'inscrits disponibles sur toute
+ * la durée, puis la plus tôt. Les fenêtres retenues ne se chevauchent pas ; aucune à zéro inscrit. */
+export function bestWindows(p: Planning, length: number, limit = 5): Window[] {
+  if (length < 1 || length > p.slotCount) return [];
+  const sets = p.entries.map((e) => new Set(e.cells));
+  const all: Window[] = [];
+  for (let day = 0; day < p.dayCount; day++) {
+    for (let from = 0; from + length <= p.slotCount; from++) {
+      const base = day * p.slotCount + from;
+      const entries = p.entries.filter((_, n) => {
+        for (let k = 0; k < length; k++) if (!sets[n].has(base + k)) return false;
+        return true;
+      });
+      if (entries.length > 0) all.push({ day, from, to: from + length, entries });
+    }
+  }
+  all.sort((a, b) => b.entries.length - a.entries.length || a.day - b.day || a.from - b.from);
+  const picked: Window[] = [];
+  for (const w of all) {
+    if (picked.length >= limit) break;
+    if (picked.some((x) => x.day === w.day && x.from < w.to && w.from < x.to)) continue;
+    picked.push(w);
+  }
+  return picked;
+}
+
+/** Libellé d'une plage : « sam. 28/11 21:00 – 23:00 ». */
+export function rangeLabel(p: Planning, range: Range, lang: string, headers = dayHeaders(p, lang)): string {
+  const h = headers[range.day];
+  const start = cellStart(p, range.day * p.slotCount + range.from);
+  const end = cellStart(p, range.day * p.slotCount + range.to - 1) + p.slotMinutes * MIN_MS;
+  const day = h.date ? `${h.weekday} ${h.date}` : h.weekday;
+  return `${day} ${timeLabel(start, lang)} – ${timeLabel(end, lang)}`;
+}
+
+const csvCell = (v: string) => (/[",\n\r;]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
+
+function isoDate(ms: number): string {
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+/** Export CSV : une ligne par plage continue de chaque inscrit, heures locales. `labels` donne les
+ * noms affichés du serveur et de la classe. */
+export function toCsv(
+  p: Planning,
+  lang: string,
+  columns: { pseudo: string; server: string; class: string; comment: string; day: string; start: string; end: string },
+  labels: { server: (id: string) => string; class: (id: string) => string } = { server: (s) => s, class: (c) => c },
+): string {
+  const headers = dayHeaders(p, lang);
+  const lines = [[columns.pseudo, columns.server, columns.class, columns.comment, columns.day, columns.start, columns.end]];
+  for (const e of p.entries) {
+    const base = [e.pseudo, e.server ? labels.server(e.server) : "", e.class ? labels.class(e.class) : "", e.comment];
+    const ranges = rangesOf(e.cells, p.slotCount);
+    if (ranges.length === 0) lines.push([...base, "", "", ""]);
+    for (const r of ranges) {
+      const start = cellStart(p, r.day * p.slotCount + r.from);
+      const end = cellStart(p, r.day * p.slotCount + r.to - 1) + p.slotMinutes * MIN_MS;
+      const day = p.recurring ? headers[r.day].long : isoDate(start);
+      lines.push([...base, day, timeLabel(start, lang), timeLabel(end, lang)]);
+    }
+  }
+  return lines.map((l) => l.map(csvCell).join(",")).join("\r\n") + "\r\n";
+}
+
+// ---------------------------------------------------------------------------------------------
+// Création
+
+/** `YYYY-MM-DD` local d'une date, pour un `<input type="date">`. */
+export function localDateInput(d: Date): string {
+  return isoDate(d.getTime());
+}
+
+function parseLocalDate(v: string): Date | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v);
+  if (!m) return null;
+  const [y, mo, d] = m.slice(1).map(Number);
+  const date = new Date(y, mo - 1, d);
+  return date.getFullYear() === y && date.getMonth() === mo - 1 && date.getDate() === d ? date : null;
+}
+
+/** Cases par jour d'une plage horaire `fromHour` → `toHour` ; `toHour` ≤ `fromHour` passe minuit
+ * (18 → 2 = 8 h). Même heure = la journée entière. */
+export function slotCountOf(fromHour: number, toHour: number, slotMinutes = 30): number {
+  const hours = (toHour - fromHour + 24) % 24 || 24;
+  return (hours * 60) / slotMinutes;
+}
+
+export interface GridChoice {
+  recurring: boolean;
+  /** Planning daté : premier et dernier jour, `YYYY-MM-DD` locaux, inclus. */
+  fromDate: string;
+  toDate: string;
+  fromHour: number;
+  toHour: number;
+}
+
+export interface Grid {
+  gridStart: string;
+  dayCount: number;
+  slotCount: number;
+}
+
+/** Lundi de la semaine de `now`, à minuit local. */
+export function mondayOf(now: Date): Date {
+  const d = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
+  return d;
+}
+
+/** Grille envoyée au serveur, ou la raison du refus. Un planning récurrent part du lundi de la
+ * semaine courante : seuls ses jours de semaine s'affichent. */
+export function gridOf(c: GridChoice, now: Date = new Date()): Grid | "dates" | "range" {
+  let first: Date;
+  let dayCount: number;
+  if (c.recurring) {
+    first = mondayOf(now);
+    dayCount = WEEK_DAYS;
+  } else {
+    const from = parseLocalDate(c.fromDate);
+    const to = parseLocalDate(c.toDate);
+    if (!from || !to) return "dates";
+    dayCount = Math.round((to.getTime() - from.getTime()) / DAY_MS) + 1;
+    if (dayCount < 1 || dayCount > DAY_COUNT_MAX) return "range";
+    first = from;
+  }
+  const start = new Date(first.getFullYear(), first.getMonth(), first.getDate(), c.fromHour);
+  return {
+    gridStart: start.toISOString().replace(/\.\d{3}Z$/, "Z"),
+    dayCount,
+    slotCount: slotCountOf(c.fromHour, c.toHour),
+  };
+}

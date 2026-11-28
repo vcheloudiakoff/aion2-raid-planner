@@ -7,5 +7,6 @@ pub mod events;
 pub mod groups;
 pub mod ids;
 pub mod links;
+pub mod plannings;
 pub mod reference;
 pub mod sqlite;

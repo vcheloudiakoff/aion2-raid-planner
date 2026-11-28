@@ -1,0 +1,183 @@
+// Grille du planning : une colonne par jour, une ligne par demi-heure, en heure locale.
+//
+// - Mode `edit` : on peint ses disponibilités. Un appui sur une case la bascule, et glisser applique
+//   le même état aux cases survolées (souris, doigt ou stylet). Au clavier, chaque case est un bouton
+//   `aria-pressed` qu'Entrée ou Espace bascule. Les cases bloquent le défilement tactile pendant le
+//   geste : la colonne des heures, elle, défile.
+// - Mode `view` : carte de chaleur, la case est d'autant plus verte que plus d'inscrits y sont
+//   disponibles ; un toucher choisit la case (`onPick`) pour afficher qui est là.
+
+import { useEffect, useRef, type PointerEvent } from "react";
+import type { Planning } from "../api/plannings";
+import { t, useLang } from "../i18n";
+import { cellStart, dayHeaders, rowLabels, timeLabel } from "../lib/planningGrid";
+
+interface BaseProps {
+  planning: Planning;
+}
+
+interface EditProps extends BaseProps {
+  mode: "edit";
+  selected: ReadonlySet<number>;
+  onChange: (next: Set<number>) => void;
+}
+
+interface ViewProps extends BaseProps {
+  mode: "view";
+  counts: readonly number[];
+  /** Inscrits au total, pour l'intensité et le libellé. */
+  total: number;
+  picked?: number | null;
+  /** Cases mises en avant (une fenêtre proposée). */
+  highlight?: ReadonlySet<number>;
+  onPick?: (cell: number) => void;
+}
+
+type Props = EditProps | ViewProps;
+
+export function PlanningGrid(props: Props) {
+  const lang = useLang();
+  const { planning: p } = props;
+  const headers = dayHeaders(p, lang);
+  const rows = rowLabels(p, lang);
+  const paint = useRef<{ value: boolean; current: Set<number> } | null>(null);
+  const editRef = useRef(props.mode === "edit" ? props : null);
+  editRef.current = props.mode === "edit" ? props : null;
+
+  useEffect(() => {
+    const stop = () => {
+      paint.current = null;
+    };
+    window.addEventListener("pointerup", stop);
+    window.addEventListener("pointercancel", stop);
+    return () => {
+      window.removeEventListener("pointerup", stop);
+      window.removeEventListener("pointercancel", stop);
+    };
+  }, []);
+
+  function apply(cell: number) {
+    const state = paint.current;
+    const edit = editRef.current;
+    if (!state || !edit) return;
+    if (state.current.has(cell) === state.value) return;
+    const next = new Set(state.current);
+    if (state.value) next.add(cell);
+    else next.delete(cell);
+    state.current = next;
+    edit.onChange(next);
+  }
+
+  function down(e: PointerEvent<HTMLButtonElement>, cell: number) {
+    const edit = editRef.current;
+    if (!edit || e.button > 0) return;
+    e.preventDefault();
+    // Le doigt est capturé par la case de départ : la case survolée se retrouve par position.
+    e.currentTarget.releasePointerCapture?.(e.pointerId);
+    paint.current = { value: !edit.selected.has(cell), current: new Set(edit.selected) };
+    apply(cell);
+  }
+
+  function move(e: PointerEvent<HTMLDivElement>) {
+    if (!paint.current) return;
+    const el = document.elementFromPoint?.(e.clientX, e.clientY) as HTMLElement | null;
+    const raw = el?.closest<HTMLElement>("[data-cell]")?.dataset.cell;
+    if (raw !== undefined) apply(Number(raw));
+  }
+
+  const max = props.mode === "view" ? Math.max(1, ...props.counts) : 1;
+  const columns = `3.25rem repeat(${p.dayCount}, minmax(2.5rem, 1fr))`;
+
+  return (
+    <div className="overflow-x-auto rounded-md border border-border" data-testid="planning-grid">
+      <div
+        role="grid"
+        aria-label={t(props.mode === "edit" ? "planning.grid.editLabel" : "planning.grid.viewLabel")}
+        aria-rowcount={p.slotCount + 1}
+        onPointerMove={props.mode === "edit" ? move : undefined}
+        className="grid min-w-max select-none"
+        style={{ gridTemplateColumns: columns }}
+      >
+        <div role="row" className="contents">
+          <div role="columnheader" className="sticky left-0 z-10 bg-surface-raised" />
+          {headers.map((h, d) => (
+            <div
+              key={d}
+              role="columnheader"
+              aria-label={h.long}
+              className="border-b border-l border-border bg-surface-raised px-1 py-1 text-center text-meta leading-tight"
+            >
+              <span className="block font-semibold text-ink-primary">{h.weekday}</span>
+              {h.date && <span className="block text-ink-secondary">{h.date}</span>}
+            </div>
+          ))}
+        </div>
+        {rows.map((label, r) => {
+          const fullHour = label.endsWith(":00");
+          return (
+            <div key={r} role="row" className="contents">
+              <div
+                role="rowheader"
+                className={`sticky left-0 z-10 bg-surface-raised pr-1 text-right text-meta leading-none text-ink-secondary ${
+                  fullHour ? "border-t border-border pt-0.5" : ""
+                }`}
+              >
+                {fullHour ? label : <span className="sr-only">{label}</span>}
+              </div>
+              {headers.map((h, d) => {
+                const cell = d * p.slotCount + r;
+                const time = timeLabel(cellStart(p, cell), lang);
+                const day = h.long;
+                const top = fullHour ? "border-t border-t-border" : "border-t border-t-border/40";
+                if (props.mode === "edit") {
+                  const on = props.selected.has(cell);
+                  return (
+                    <button
+                      key={d}
+                      type="button"
+                      role="gridcell"
+                      data-cell={cell}
+                      aria-pressed={on}
+                      aria-label={`${day} ${time}`}
+                      onPointerDown={(e) => down(e, cell)}
+                      onClick={(e) => {
+                        // Clavier seulement : la souris et le doigt passent par `pointerdown`.
+                        if (e.detail !== 0) return;
+                        const next = new Set(props.selected);
+                        if (on) next.delete(cell);
+                        else next.add(cell);
+                        props.onChange(next);
+                      }}
+                      className={`h-6 touch-none border-l border-l-border ${top} ${on ? "bg-available" : "bg-surface-sunken"} focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent`}
+                    />
+                  );
+                }
+                const n = props.counts[cell] ?? 0;
+                const pct = n === 0 ? 0 : Math.round(25 + (75 * n) / max);
+                const picked = props.picked === cell;
+                const lit = props.highlight?.has(cell);
+                return (
+                  <button
+                    key={d}
+                    type="button"
+                    role="gridcell"
+                    data-cell={cell}
+                    aria-label={t("planning.grid.cell", { day, time, n, total: props.total })}
+                    aria-current={picked ? "true" : undefined}
+                    onClick={() => props.onPick?.(cell)}
+                    style={n > 0 ? { background: `color-mix(in srgb, var(--available) ${pct}%, var(--surface-sunken))` } : undefined}
+                    className={`relative h-6 border-l border-l-border ${top} ${n === 0 ? "bg-surface-sunken" : ""} text-[11px] leading-none ${
+                      n * 2 > max ? "text-on-accent" : "text-ink-secondary"
+                    } ${picked ? "outline-2 -outline-offset-2 outline-ink-primary" : lit ? "outline-2 -outline-offset-2 outline-accent" : ""}`}
+                  >
+                    {n > 0 ? n : ""}
+                  </button>
+                );
+              })}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}

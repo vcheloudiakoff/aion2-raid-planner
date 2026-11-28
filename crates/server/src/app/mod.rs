@@ -2,6 +2,7 @@
 
 pub mod commands;
 pub mod health;
+pub mod plannings;
 pub mod queries;
 pub mod tasks;
 

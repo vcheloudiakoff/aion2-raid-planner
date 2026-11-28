@@ -93,7 +93,7 @@ struct Scope {
 }
 
 /// Forme d'un secret : 43 caractères base64url sans padding.
-fn well_formed(value: &[u8]) -> bool {
+pub(crate) fn well_formed(value: &[u8]) -> bool {
     value.len() == SECRET_LEN
         && value
             .iter()

@@ -4,6 +4,7 @@ pub mod candidature;
 pub mod counts;
 pub mod event;
 pub mod placement;
+pub mod planning;
 pub mod pseudo_srv;
 pub mod reference;
 pub mod room;

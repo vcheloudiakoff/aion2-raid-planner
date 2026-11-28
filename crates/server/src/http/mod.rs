@@ -12,6 +12,7 @@ pub mod limits;
 pub mod links;
 pub mod organizer;
 pub mod participant;
+pub mod plannings;
 pub mod reference;
 
 #[cfg(test)]
@@ -48,6 +49,9 @@ pub fn router_with<A: RustEmbed + Send + Sync + 'static>(state: AppState) -> Rou
         .route("/join", get(candidatures::get_join_event))
         .route("/participant", get(participant::get_participant))
         .route("/organizer", get(organizer::get_organizer))
+        .route("/plannings/{planning_id}", get(plannings::get_planning))
+        .route("/planning-entry", get(plannings::get_entry))
+        .route("/planning-organizer", get(plannings::get_organizer))
         .route_layer(middleware::from_fn_with_state(
             Guard::new(&state.limits, RouteClass::Read),
             limits::enforce,
@@ -55,6 +59,7 @@ pub fn router_with<A: RustEmbed + Send + Sync + 'static>(state: AppState) -> Rou
     // Classe `create` : jeton de formulaire et honeypot vérifiés par la commande, quota `RATE_CREATE`.
     let create = Router::new()
         .route("/events", post(events::post_event))
+        .route("/plannings", post(plannings::post_planning))
         .route_layer(middleware::from_fn_with_state(
             Guard::new(&state.limits, RouteClass::Create),
             limits::enforce,
@@ -69,6 +74,10 @@ pub fn router_with<A: RustEmbed + Send + Sync + 'static>(state: AppState) -> Rou
         .route(
             "/join/candidatures",
             post(candidatures::post_join_candidature),
+        )
+        .route(
+            "/plannings/{planning_id}/entries",
+            post(plannings::post_entry),
         )
         .route_layer(middleware::from_fn_with_state(
             Guard::new(&state.limits, RouteClass::Candidature),
@@ -104,6 +113,23 @@ pub fn router_with<A: RustEmbed + Send + Sync + 'static>(state: AppState) -> Rou
         .route("/organizer/unlock", post(organizer::post_unlock))
         .route("/organizer/placement", post(organizer::post_placement))
         .route("/organizer/room-name", post(organizer::post_room_name))
+        .route("/planning-entry", post(plannings::post_entry_update))
+        .route(
+            "/planning-entry/removal",
+            post(plannings::post_entry_removal),
+        )
+        .route(
+            "/planning-organizer/settings",
+            post(plannings::post_organizer_settings),
+        )
+        .route(
+            "/planning-organizer/entry-removal",
+            post(plannings::post_organizer_entry_removal),
+        )
+        .route(
+            "/planning-organizer/deletion",
+            post(plannings::post_organizer_deletion),
+        )
         .route_layer(middleware::from_fn_with_state(
             Guard::new(&state.limits, RouteClass::Write),
             limits::enforce,

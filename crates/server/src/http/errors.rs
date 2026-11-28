@@ -12,6 +12,7 @@ use axum::response::{IntoResponse, Response};
 use domain::candidature::{CandidatureError, OrganizerRefusal, ParticipantRefusal};
 use domain::event::{EventError, EventRefusal};
 use domain::placement::PlacementError;
+use domain::planning::PlanningError;
 use serde::Serialize;
 
 pub const PROBLEM_JSON: &str = "application/problem+json";
@@ -92,6 +93,12 @@ codes! {
     PlacementOutOfLayout => "placement.out_of_layout", BAD_REQUEST;
     PlacementSlotTaken => "placement.slot_taken", BAD_REQUEST;
     PlacementUnknownGroup => "placement.unknown_group", BAD_REQUEST;
+    PlanningCellsInvalid => "planning.cells_invalid", BAD_REQUEST;
+    PlanningEntryLimitReached => "planning.entry_limit_reached", CONFLICT;
+    PlanningEntryNotFound => "planning.entry_not_found", NOT_FOUND;
+    PlanningGridInvalid => "planning.grid_invalid", BAD_REQUEST;
+    PlanningNotFound => "planning.not_found", NOT_FOUND;
+    PlanningTitleInvalid => "planning.title_invalid", BAD_REQUEST;
     ReferenceUnavailable => "reference.unavailable", SERVICE_UNAVAILABLE;
     ReferenceUnknown => "reference.unknown", BAD_REQUEST;
     ServerNotFound => "server.not_found", NOT_FOUND;
@@ -111,6 +118,7 @@ pub const ENTITIES: &[&str] = &[
     "slot",
     "candidature",
     "placement",
+    "planning",
     "confirmation",
     "reference",
     "auth",
@@ -160,6 +168,20 @@ impl From<EventRefusal> for Code {
             EventRefusal::Closed => Code::EventClosed,
             EventRefusal::Locked => Code::EventLocked,
             EventRefusal::NotLocked => Code::EventNotLocked,
+        }
+    }
+}
+
+impl From<PlanningError> for Code {
+    fn from(e: PlanningError) -> Self {
+        match e {
+            PlanningError::TitleInvalid => Code::PlanningTitleInvalid,
+            PlanningError::NoteInvalid => Code::EventNoteInvalid,
+            PlanningError::DiscordUrlInvalid => Code::EventDiscordUrlInvalid,
+            PlanningError::ReferenceUnknown => Code::ReferenceUnknown,
+            PlanningError::GridInvalid => Code::PlanningGridInvalid,
+            PlanningError::PseudoInvalid => Code::CandidaturePseudoInvalid,
+            PlanningError::CellsInvalid => Code::PlanningCellsInvalid,
         }
     }
 }

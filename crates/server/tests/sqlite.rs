@@ -80,6 +80,8 @@ async fn tables_are_links_the_epic_2_model_and_groups() {
             "events",
             "groups",
             "links",
+            "planning_entries",
+            "plannings",
             "slots",
         ]
     );

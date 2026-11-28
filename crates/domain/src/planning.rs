@@ -1,0 +1,439 @@
+//! Planning de disponibilités : une semaine de sept jours découpée en cases d'une demi-heure, où
+//! chaque joueur coche les cases où il peut jouer. Sans verrouillage ni composition : l'outil montre
+//! les recouvrements, l'organisateur tranche.
+//!
+//! La grille est entièrement en UTC : la case `(jour d, rang r)` commence à
+//! `grid_start + d × 24 h + r × slot_minutes`. Le navigateur de l'organisateur calcule `grid_start`
+//! depuis son heure locale (début de la plage horaire du premier jour) ; chaque visiteur relit les
+//! cases dans son propre fuseau. Une case porte l'indice `d × slot_count + r`. Un planning
+//! `recurring` décrit une semaine type : `grid_start` n'y sert que de référence (lundi), les dates
+//! ne s'affichent pas.
+
+use std::collections::BTreeSet;
+
+use crate::Timestamp;
+use crate::reference::ReferenceSet;
+use crate::validate;
+
+/// Jours d'un planning récurrent (semaine type, du lundi au dimanche).
+pub const WEEK_DAYS: u32 = 7;
+/// Jours au plus d'un planning daté.
+pub const DAY_COUNT_MAX: u32 = 14;
+/// Durée d'une case, en minutes.
+pub const SLOT_MINUTES: u32 = 30;
+/// Cases par jour : de 1 (une demi-heure) à 48 (la journée entière).
+pub const SLOT_COUNT_MAX: u32 = 24 * 60 / SLOT_MINUTES;
+/// Titre : au plus 60 caractères.
+pub const TITLE_MAX_CHARS: usize = 60;
+/// Inscriptions au plus par planning.
+pub const ENTRIES_MAX: usize = 200;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum PlanningError {
+    #[error("title is too long or contains a URL or a control character")]
+    TitleInvalid,
+    #[error("note is invalid")]
+    NoteInvalid,
+    #[error("discord URL is invalid")]
+    DiscordUrlInvalid,
+    #[error("unknown or disabled reference entry")]
+    ReferenceUnknown,
+    #[error("grid start or size is invalid")]
+    GridInvalid,
+    #[error("pseudo is invalid")]
+    PseudoInvalid,
+    #[error("a cell is outside the grid")]
+    CellsInvalid,
+}
+
+/// Chemin camelCase du champ fautif et son erreur.
+pub type PlanningErrors = Vec<(String, PlanningError)>;
+
+/// Réglages modifiables d'un planning, à la création comme ensuite.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct NewDetails {
+    pub title: String,
+    pub instance: Option<String>,
+    pub note: String,
+    pub discord_url: Option<String>,
+}
+
+/// Saisie de création.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewPlanning {
+    pub details: NewDetails,
+    pub recurring: bool,
+    pub grid_start: Timestamp,
+    pub day_count: i64,
+    pub slot_count: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidDetails {
+    pub title: String,
+    pub instance: Option<String>,
+    pub note: String,
+    pub discord_url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidPlanning {
+    pub details: ValidDetails,
+    pub recurring: bool,
+    pub grid_start: Timestamp,
+    pub day_count: u32,
+    pub slot_count: u32,
+}
+
+/// Titre : au plus 60 caractères, sans caractère de contrôle ni URL. Vide admis (l'interface affiche
+/// un titre par défaut).
+pub fn title(value: &str) -> bool {
+    value.chars().count() <= TITLE_MAX_CHARS
+        && !value.chars().any(char::is_control)
+        && validate::note(value).is_ok()
+}
+
+/// Réglages : titre, instance facultative (activée), note et lien Discord aux règles des événements.
+pub fn validate_details(
+    reference: &ReferenceSet,
+    input: NewDetails,
+    errors: &mut PlanningErrors,
+) -> ValidDetails {
+    let title_value = input.title.trim().to_owned();
+    if !title(&title_value) {
+        errors.push(("title".into(), PlanningError::TitleInvalid));
+    }
+    let instance = input.instance.filter(|i| !i.is_empty());
+    if let Some(id) = &instance
+        && !reference.instances.iter().any(|i| i.enabled && &i.id == id)
+    {
+        errors.push(("instance".into(), PlanningError::ReferenceUnknown));
+    }
+    if validate::note(&input.note).is_err() {
+        errors.push(("note".into(), PlanningError::NoteInvalid));
+    }
+    let discord_url = input.discord_url.filter(|u| !u.is_empty());
+    if let Some(url) = &discord_url
+        && validate::discord_url(url).is_err()
+    {
+        errors.push(("discordUrl".into(), PlanningError::DiscordUrlInvalid));
+    }
+    ValidDetails {
+        title: title_value,
+        instance,
+        note: input.note,
+        discord_url,
+    }
+}
+
+/// Création : réglages, puis grille. `grid_start` tombe sur un quart d'heure pile (tous les fuseaux
+/// usuels le sont) ; `slot_count` entre 1 et 48 ; `day_count` vaut 7 pour un planning récurrent, 1 à
+/// 14 pour un planning daté.
+pub fn validate_new_planning(
+    reference: &ReferenceSet,
+    input: NewPlanning,
+) -> Result<ValidPlanning, PlanningErrors> {
+    let mut errors = Vec::new();
+    let details = validate_details(reference, input.details, &mut errors);
+    if input.grid_start.unix_seconds().rem_euclid(15 * 60) != 0 {
+        errors.push(("gridStart".into(), PlanningError::GridInvalid));
+    }
+    let slot_count = u32::try_from(input.slot_count)
+        .ok()
+        .filter(|n| (1..=SLOT_COUNT_MAX).contains(n));
+    if slot_count.is_none() {
+        errors.push(("slotCount".into(), PlanningError::GridInvalid));
+    }
+    let day_count = u32::try_from(input.day_count).ok().filter(|n| {
+        if input.recurring {
+            *n == WEEK_DAYS
+        } else {
+            (1..=DAY_COUNT_MAX).contains(n)
+        }
+    });
+    if day_count.is_none() {
+        errors.push(("dayCount".into(), PlanningError::GridInvalid));
+    }
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    Ok(ValidPlanning {
+        details,
+        recurring: input.recurring,
+        grid_start: input.grid_start,
+        day_count: day_count.unwrap_or(1),
+        slot_count: slot_count.unwrap_or(1),
+    })
+}
+
+/// Saisie d'une inscription : pseudo, serveur et classe facultatifs, cases cochées, commentaire.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct NewEntry {
+    pub pseudo: String,
+    pub server: Option<String>,
+    pub class: Option<String>,
+    pub comment: String,
+    pub cells: Vec<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidEntry {
+    pub pseudo: String,
+    pub server: Option<String>,
+    pub class: Option<String>,
+    pub comment: String,
+    /// Indices triés, sans doublon.
+    pub cells: Vec<u16>,
+}
+
+/// Nombre de cases d'une grille de `day_count` jours de `slot_count` cases.
+pub fn cell_count(day_count: u32, slot_count: u32) -> u32 {
+    day_count * slot_count
+}
+
+/// Inscription dans une grille de `day_count` jours de `slot_count` cases. Aucune case cochée est
+/// admis : « pas dispo cette semaine » est une réponse.
+pub fn validate_entry(
+    reference: &ReferenceSet,
+    day_count: u32,
+    slot_count: u32,
+    input: NewEntry,
+) -> Result<ValidEntry, PlanningErrors> {
+    let mut errors = Vec::new();
+    let pseudo = input.pseudo.trim().to_owned();
+    if validate::pseudo(&pseudo).is_err() {
+        errors.push(("pseudo".into(), PlanningError::PseudoInvalid));
+    }
+    let server = input.server.filter(|s| !s.is_empty());
+    if let Some(id) = &server
+        && !reference.servers.iter().any(|s| s.enabled && &s.id == id)
+    {
+        errors.push(("server".into(), PlanningError::ReferenceUnknown));
+    }
+    let class = input.class.filter(|c| !c.is_empty());
+    if let Some(id) = &class
+        && !reference.classes.iter().any(|c| c.enabled && &c.id == id)
+    {
+        errors.push(("class".into(), PlanningError::ReferenceUnknown));
+    }
+    if validate::note(&input.comment).is_err() {
+        errors.push(("comment".into(), PlanningError::NoteInvalid));
+    }
+    let max = i64::from(cell_count(day_count, slot_count));
+    let mut cells = BTreeSet::new();
+    for c in &input.cells {
+        if !(0..max).contains(c) {
+            errors.push(("cells".into(), PlanningError::CellsInvalid));
+            break;
+        }
+        // Borné par `max` ≤ 672.
+        cells.insert(*c as u16);
+    }
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    Ok(ValidEntry {
+        pseudo,
+        server,
+        class,
+        comment: input.comment,
+        cells: cells.into_iter().collect(),
+    })
+}
+
+/// Forme stockée des cases : indices décimaux séparés par des virgules, triés.
+pub fn encode_cells(cells: &[u16]) -> String {
+    cells
+        .iter()
+        .map(u16::to_string)
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// Relit la forme stockée ; une valeur illisible est ignorée (la base n'en contient pas).
+pub fn decode_cells(raw: &str) -> Vec<u16> {
+    raw.split(',').filter_map(|s| s.parse().ok()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::reference::{
+        Class, Faction, FactionEntry, Factions, Instance, InstanceKind, Label, Region, Server,
+    };
+
+    fn label(s: &str) -> Label {
+        Label {
+            en: s.into(),
+            fr: None,
+        }
+    }
+
+    fn reference() -> ReferenceSet {
+        ReferenceSet {
+            regions: vec![Region {
+                id: "eu".into(),
+                label: label("Europe"),
+                enabled: true,
+            }],
+            factions: Factions {
+                elyos: FactionEntry {
+                    label: label("Élyséens"),
+                },
+                asmodian: FactionEntry {
+                    label: label("Asmodiens"),
+                },
+            },
+            servers: vec![Server {
+                id: "s1".into(),
+                region: "eu".into(),
+                faction: Faction::Elyos,
+                tag: "S1".into(),
+                label: label("S1"),
+                enabled: true,
+            }],
+            room_label_charset: String::new(),
+            room_label_max: 0,
+            instances: vec![Instance {
+                id: "ludra".into(),
+                kind: InstanceKind::Sanctuary,
+                parties: 2,
+                party_size: 5,
+                duration_min: 120,
+                cross_faction: true,
+                room_label: "x".into(),
+                label: label("Ludra"),
+                enabled: true,
+            }],
+            classes: vec![Class {
+                id: "cleric".into(),
+                role: "heal".into(),
+                default_min: 0,
+                default_max: 2,
+                icon: None,
+                color: None,
+                label: label("Clerc"),
+                enabled: true,
+            }],
+            roles: vec![],
+        }
+    }
+
+    fn ts(s: &str) -> Timestamp {
+        s.parse().unwrap()
+    }
+
+    fn planning(slot_count: i64, start: &str) -> NewPlanning {
+        NewPlanning {
+            details: NewDetails::default(),
+            recurring: false,
+            grid_start: ts(start),
+            day_count: 7,
+            slot_count,
+        }
+    }
+
+    #[test]
+    fn grid_bounds() {
+        let r = reference();
+        assert!(validate_new_planning(&r, planning(1, "2026-11-28T17:00:00Z")).is_ok());
+        assert!(validate_new_planning(&r, planning(48, "2026-11-28T17:45:00Z")).is_ok());
+        for (n, start) in [
+            (0, "2026-11-28T17:00:00Z"),
+            (49, "2026-11-28T17:00:00Z"),
+            (4, "2026-11-28T17:10:00Z"),
+        ] {
+            assert!(
+                validate_new_planning(&r, planning(n, start)).is_err(),
+                "{n} {start}"
+            );
+        }
+    }
+
+    #[test]
+    fn details_rules() {
+        let r = reference();
+        let mut p = planning(4, "2026-11-28T17:00:00Z");
+        p.details = NewDetails {
+            title: "a".repeat(61),
+            instance: Some("nope".into()),
+            note: "voir https://x".into(),
+            discord_url: Some("http://discord.gg/x".into()),
+        };
+        let errs = validate_new_planning(&r, p).unwrap_err();
+        let paths: Vec<_> = errs.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(paths, ["title", "instance", "note", "discordUrl"]);
+
+        let mut ok = planning(4, "2026-11-28T17:00:00Z");
+        ok.details.title = "  Ludra du week-end ".into();
+        ok.details.instance = Some("ludra".into());
+        let v = validate_new_planning(&r, ok).unwrap();
+        assert_eq!(v.details.title, "Ludra du week-end");
+    }
+
+    #[test]
+    fn entry_cells_sorted_and_bounded() {
+        let r = reference();
+        let e = validate_entry(
+            &r,
+            7,
+            4,
+            NewEntry {
+                pseudo: "Kael".into(),
+                server: Some("s1".into()),
+                class: Some("cleric".into()),
+                cells: vec![27, 3, 3, 0],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(e.cells, [0, 3, 27]);
+        assert_eq!(decode_cells(&encode_cells(&e.cells)), e.cells);
+        assert!(decode_cells("").is_empty());
+
+        let bad = validate_entry(
+            &r,
+            7,
+            4,
+            NewEntry {
+                pseudo: "Kael".into(),
+                cells: vec![28],
+                ..Default::default()
+            },
+        );
+        assert_eq!(bad.unwrap_err()[0].1, PlanningError::CellsInvalid);
+    }
+
+    #[test]
+    fn entry_fields() {
+        let r = reference();
+        let errs = validate_entry(
+            &r,
+            7,
+            4,
+            NewEntry {
+                pseudo: "Kael 2".into(),
+                server: Some("zz".into()),
+                class: Some("zz".into()),
+                comment: "www.x".into(),
+                cells: vec![],
+            },
+        )
+        .unwrap_err();
+        let paths: Vec<_> = errs.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(paths, ["pseudo", "server", "class", "comment"]);
+        // Sans serveur ni classe ni case : admis.
+        assert!(
+            validate_entry(
+                &r,
+                7,
+                4,
+                NewEntry {
+                    pseudo: "Kael".into(),
+                    ..Default::default()
+                }
+            )
+            .is_ok()
+        );
+    }
+}
