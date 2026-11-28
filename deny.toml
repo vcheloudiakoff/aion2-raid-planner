@@ -10,4 +10,8 @@ ignore = [
     # ne lit que les sauvegardes faites par l'application. Aucune version de sqlx (0.8.6, ni 0.9.0 :
     # `libsqlite3-sys < 0.38`) n'accepte encore la 0.39. À retirer dès qu'une version de sqlx l'accepte.
     { id = "RUSTSEC-2026-0459", reason = "base et -wal jamais fournis par un tiers ; pas de sqlx compatible avec libsqlite3-sys 0.39" },
+    # chrono déclaré non maintenu (avis « unmaintained », aucune faille connue). On ne s'en sert que pour
+    # des horodatages UTC (lecture, formatage RFC 3339) et sqlx 0.8 l'embarque de toute façon. À retirer
+    # en passant à jiff (ou time) dans domain, server et la feature sqlx correspondante.
+    { id = "RUSTSEC-2026-0543", reason = "avis unmaintained sans faille ; usage limité aux horodatages UTC, sqlx en dépend" },
 ]
