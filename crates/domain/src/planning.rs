@@ -16,6 +16,10 @@
 //! Un planning à séances (`session_minutes`) ne demande plus des dispos libres : chaque case ouverte
 //! est l'heure de début d'une séance de `session_minutes` (rendez-vous à 19 h 30 pour 2 h de Ludra),
 //! et un joueur coche les séances qu'il peut faire.
+//!
+//! Un planning de raid (`session_minutes` et `start_cells`) revient aux dispos libres : le joueur
+//! coche ses plages dans les cases ouvertes, et `start_cells` liste les heures où le raid peut
+//! commencer ; chacune laisse `session_minutes` de cases ouvertes devant elle, le même jour.
 
 use std::collections::BTreeSet;
 
@@ -58,6 +62,8 @@ pub enum PlanningError {
     OpenCellsInvalid,
     #[error("session length is not a quarter hour between 15 min and 12 h")]
     SessionMinutesInvalid,
+    #[error("start cells are empty, without a session length, or leave no room for the session")]
+    StartCellsInvalid,
 }
 
 /// Chemin camelCase du champ fautif et son erreur.
@@ -84,6 +90,8 @@ pub struct NewPlanning {
     pub open_cells: Option<Vec<i64>>,
     /// Planning à séances : durée d'une séance ; les cases ouvertes en sont les débuts.
     pub session_minutes: Option<i64>,
+    /// Planning de raid : heures de début permises (avec `session_minutes`).
+    pub start_cells: Option<Vec<i64>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,6 +112,8 @@ pub struct ValidPlanning {
     /// Cases ouvertes, triées sans doublon ; `None` = toutes.
     pub open_cells: Option<Vec<u16>>,
     pub session_minutes: Option<u32>,
+    /// Heures de début permises, triées sans doublon.
+    pub start_cells: Option<Vec<u16>>,
 }
 
 /// Titre : au plus 60 caractères, sans caractère de contrôle ni URL. Vide admis (l'interface affiche
@@ -203,6 +213,17 @@ pub fn validate_new_planning(
             valid
         }
     };
+    let start_cells = match (&input.start_cells, day_count, slot_count) {
+        (None, ..) => None,
+        (Some(raw), Some(days), Some(slots)) => {
+            let starts = valid_starts(raw, days, slots, session_minutes, open_cells.as_deref());
+            if starts.is_none() {
+                errors.push(("startCells".into(), PlanningError::StartCellsInvalid));
+            }
+            starts
+        }
+        _ => None,
+    };
     if !errors.is_empty() {
         return Err(errors);
     }
@@ -219,7 +240,37 @@ pub fn validate_new_planning(
         slot_count,
         open_cells,
         session_minutes,
+        start_cells,
     })
+}
+
+/// Heures de début d'un planning de raid : au moins une, et chacune suivie, le même jour, de
+/// `session_minutes` de cases ouvertes (cases de [`SLOT_MINUTES`], celles des nouveaux plannings).
+fn valid_starts(
+    raw: &[i64],
+    day_count: u32,
+    slot_count: u32,
+    session_minutes: Option<u32>,
+    open: Option<&[u16]>,
+) -> Option<Vec<u16>> {
+    let minutes = session_minutes?;
+    let length = minutes / SLOT_MINUTES;
+    let max = i64::from(cell_count(day_count, slot_count));
+    let is_open = |c: u32| open.is_none_or(|o| o.binary_search(&(c as u16)).is_ok());
+    let mut starts = BTreeSet::new();
+    for c in raw {
+        if !(0..max).contains(c) {
+            return None;
+        }
+        // Borné par `max` ≤ 1344.
+        let c = *c as u32;
+        let (row, fits) = (c % slot_count, c % slot_count + length <= slot_count);
+        if !fits || !(row..row + length).all(|r| is_open(c - row + r)) {
+            return None;
+        }
+        starts.insert(c as u16);
+    }
+    (!starts.is_empty()).then(|| starts.into_iter().collect())
 }
 
 /// Saisie d'une inscription : pseudo, serveur et classe facultatifs, cases cochées, commentaire.
@@ -391,6 +442,7 @@ mod tests {
             slot_count,
             open_cells: None,
             session_minutes: None,
+            start_cells: None,
         }
     }
 
@@ -459,6 +511,32 @@ mod tests {
             let errs = validate_new_planning(&r, p.clone()).unwrap_err();
             assert_eq!(errs[0].1, PlanningError::SessionMinutesInvalid, "{bad}");
         }
+    }
+
+    #[test]
+    fn start_cells_rules() {
+        let r = reference();
+        // 7 jours × 12 cases de 15 min (3 h), raid de 2 h = 8 cases : débuts possibles 0 à 4.
+        let mut p = planning(12, "2026-11-28T15:00:00Z");
+        p.session_minutes = Some(120);
+        p.start_cells = Some(vec![4, 0, 12]);
+        assert_eq!(
+            validate_new_planning(&r, p.clone()).unwrap().start_cells,
+            Some(vec![0, 4, 12])
+        );
+        for bad in [vec![], vec![5], vec![84]] {
+            p.start_cells = Some(bad.clone());
+            let errs = validate_new_planning(&r, p.clone()).unwrap_err();
+            assert_eq!(errs[0].1, PlanningError::StartCellsInvalid, "{bad:?}");
+        }
+        // Une case fermée dans la durée du raid.
+        p.open_cells = Some((0..7).chain(8..84).collect());
+        p.start_cells = Some(vec![0]);
+        assert!(validate_new_planning(&r, p.clone()).is_err());
+        // Sans durée de séance.
+        p.open_cells = None;
+        p.session_minutes = None;
+        assert!(validate_new_planning(&r, p).is_err());
     }
 
     #[test]

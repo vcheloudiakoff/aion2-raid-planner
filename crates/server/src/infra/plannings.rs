@@ -27,6 +27,8 @@ pub struct PlanningRow {
     pub open_cells: Option<Vec<u16>>,
     /// Planning à séances : durée d'une séance.
     pub session_minutes: Option<u32>,
+    /// Planning de raid : heures de début permises.
+    pub start_cells: Option<Vec<u16>>,
 }
 
 /// Inscription lue en base.
@@ -50,8 +52,8 @@ pub async fn insert_planning(
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO plannings (id, organizer_hash, title, instance, note, discord_url, recurring, \
-         grid_start, day_count, slot_count, slot_minutes, open_cells, session_minutes, created_at, updated_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         grid_start, day_count, slot_count, slot_minutes, open_cells, session_minutes, start_cells, created_at, updated_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(id)
     .bind(organizer_hash.as_slice())
@@ -66,6 +68,7 @@ pub async fn insert_planning(
     .bind(i64::from(SLOT_MINUTES))
     .bind(p.open_cells.as_deref().map(encode_cells))
     .bind(p.session_minutes.map(i64::from))
+    .bind(p.start_cells.as_deref().map(encode_cells))
     .bind(now)
     .bind(now)
     .execute(conn)
@@ -115,10 +118,11 @@ type PlanningColumns = (
     i64,
     Option<String>,
     Option<i64>,
+    Option<String>,
 );
 
 const PLANNING_COLUMNS: &str = "id, title, instance, note, discord_url, recurring, grid_start, \
-                                day_count, slot_count, slot_minutes, open_cells, session_minutes";
+                                day_count, slot_count, slot_minutes, open_cells, session_minutes, start_cells";
 
 fn planning_row(c: PlanningColumns) -> Result<PlanningRow, sqlx::Error> {
     let small = |v: i64, col: &str| {
@@ -138,6 +142,7 @@ fn planning_row(c: PlanningColumns) -> Result<PlanningRow, sqlx::Error> {
         slot_minutes: small(c.9, "slot_minutes")?,
         open_cells: c.10.as_deref().map(decode_cells),
         session_minutes: c.11.map(|m| small(m, "session_minutes")).transpose()?,
+        start_cells: c.12.as_deref().map(decode_cells),
     })
 }
 

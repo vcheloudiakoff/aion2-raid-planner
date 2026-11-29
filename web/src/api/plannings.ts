@@ -35,6 +35,9 @@ export interface Planning {
   openCells?: number[];
   /** Planning à séances : durée d'une séance ; chaque case ouverte en est l'heure de début. */
   sessionMinutes?: number;
+  /** Planning de raid : heures où le raid (`sessionMinutes`) peut commencer ; les joueurs cochent
+   * alors leurs dispos libres. */
+  startCells?: number[];
   entries: PlanningEntry[];
 }
 
@@ -52,6 +55,7 @@ export interface CreatePlanning extends PlanningDetails {
   slotCount: number;
   openCells?: number[];
   sessionMinutes?: number;
+  startCells?: number[];
 }
 
 export interface CreatedPlanning {

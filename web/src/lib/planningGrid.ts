@@ -148,15 +148,16 @@ export interface Window {
   entries: PlanningEntry[];
 }
 
-/** Meilleures fenêtres de `length` cases d'un même jour : le plus d'inscrits disponibles sur toute
- * la durée, puis la plus tôt. Les fenêtres retenues ne se chevauchent pas ; aucune à zéro inscrit. */
-export function bestWindows(p: Planning, length: number, limit = 5): Window[] {
+/** Meilleures fenêtres de `length` cases d'un même jour (commençant dans `starts` s'il est donné) :
+ * le plus d'inscrits disponibles sur toute la durée, puis la plus tôt. Les fenêtres retenues ne se chevauchent pas ; aucune à zéro inscrit. */
+export function bestWindows(p: Planning, length: number, limit = 5, starts?: ReadonlySet<number>): Window[] {
   if (length < 1 || length > p.slotCount) return [];
   const sets = p.entries.map((e) => new Set(e.cells));
   const all: Window[] = [];
   for (let day = 0; day < p.dayCount; day++) {
     for (let from = 0; from + length <= p.slotCount; from++) {
       const base = day * p.slotCount + from;
+      if (starts && !starts.has(base)) continue;
       const entries = p.entries.filter((_, n) => {
         for (let k = 0; k < length; k++) if (!sets[n].has(base + k)) return false;
         return true;
@@ -182,10 +183,18 @@ export function durationText(minutes: number): string {
   return m === 0 ? `${h} h` : `${h} h ${String(m).padStart(2, "0")}`;
 }
 
+/** Planning à séances à cocher (sans fenêtre de début) : chaque case ouverte est une séance. */
+export function isSessionList(p: Pick<Planning, "sessionMinutes" | "startCells">): boolean {
+  return !!p.sessionMinutes && !p.startCells;
+}
+
 /** Plages d'une inscription : ses plages continues, ou une plage par séance cochée (début + durée,
  * qui peut dépasser la grille) pour un planning à séances. */
-export function entryRanges(p: Pick<Planning, "slotCount" | "slotMinutes" | "sessionMinutes">, cells: readonly number[]): Range[] {
-  if (!p.sessionMinutes) return rangesOf(cells, p.slotCount);
+export function entryRanges(
+  p: Pick<Planning, "slotCount" | "slotMinutes" | "sessionMinutes" | "startCells">,
+  cells: readonly number[],
+): Range[] {
+  if (!p.sessionMinutes || p.startCells) return rangesOf(cells, p.slotCount);
   const length = p.sessionMinutes / p.slotMinutes;
   return [...new Set(cells)]
     .sort((a, b) => a - b)
@@ -281,6 +290,57 @@ export interface Grid {
   slotCount: number;
   openCells?: number[];
   sessionMinutes?: number;
+  startCells?: number[];
+}
+
+/** Fenêtre de début du raid d'un jour, en minutes depuis minuit local : le raid peut commencer de
+ * `from` à `to` inclus ; `to` < `from` passe minuit. */
+export interface StartWindow {
+  from: number;
+  to: number;
+}
+
+/** Dernière heure de début, au-delà de 1440 si la fenêtre passe minuit. */
+export function windowEnd(w: StartWindow): number {
+  return w.to >= w.from ? w.to : w.to + 1440;
+}
+
+/** Grille d'un planning de raid : `windows[d]` est la fenêtre de début du jour `d` (null = pas de
+ * raid ce jour-là). Les joueurs peuvent cocher de la première heure de début à la dernière plus la
+ * durée du raid ; chaque heure de la fenêtre est un début permis. Au plus 24 h de grille. */
+export function raidGridOf(
+  c: GridChoice,
+  windows: readonly (StartWindow | null)[],
+  raidMinutes: number,
+  now: Date = new Date(),
+): Grid | "dates" | "range" | "empty" | "span" {
+  const days = daysOf(c, now);
+  if (typeof days === "string") return days;
+  const used = days.map((_, d) => windows[d] ?? null);
+  const all = used.filter((w): w is StartWindow => w !== null);
+  if (all.length === 0) return "empty";
+  const first = Math.min(...all.map((w) => w.from));
+  const end = Math.max(...all.map((w) => windowEnd(w) + raidMinutes));
+  if (end - first > 1440) return "span";
+  const slotCount = (end - first) / SLOT_MINUTES;
+  const open = new Set<number>();
+  const starts: number[] = [];
+  used.forEach((w, d) => {
+    if (!w) return;
+    for (let m = w.from; m < windowEnd(w) + raidMinutes; m += SLOT_MINUTES) open.add(d * slotCount + (m - first) / SLOT_MINUTES);
+    for (let m = w.from; m <= windowEnd(w); m += SLOT_MINUTES) starts.push(d * slotCount + (m - first) / SLOT_MINUTES);
+  });
+  const day0 = days[0];
+  const gridStart = new Date(day0.getFullYear(), day0.getMonth(), day0.getDate(), 0, first);
+  const grid: Grid = {
+    gridStart: gridStart.toISOString().replace(/\.\d{3}Z$/, "Z"),
+    dayCount: days.length,
+    slotCount,
+    sessionMinutes: raidMinutes,
+    startCells: starts,
+  };
+  if (open.size < days.length * slotCount) grid.openCells = [...open].sort((a, b) => a - b);
+  return grid;
 }
 
 /** Lundi de la semaine de `now`, à minuit local. */
@@ -309,34 +369,3 @@ export function daysOf(c: GridChoice, now: Date = new Date()): Date[] | "dates" 
   return Array.from({ length: dayCount }, (_, d) => new Date(first.getFullYear(), first.getMonth(), first.getDate() + d));
 }
 
-/** Grille d'un planning à séances : `starts[d]` liste les heures de début du jour `d`, en minutes
- * depuis minuit local (vide = jour sans séance). La grille couvre de la première à la dernière heure
- * de début ; chaque séance est une case ouverte. */
-export function sessionGridOf(
-  c: GridChoice,
-  starts: readonly (readonly number[])[],
-  sessionMinutes: number,
-  now: Date = new Date(),
-): Grid | "dates" | "range" | "empty" {
-  const days = daysOf(c, now);
-  if (typeof days === "string") return days;
-  const used = days.map((_, d) => starts[d] ?? []);
-  const all = used.flat();
-  if (all.length === 0) return "empty";
-  const first = Math.min(...all);
-  const slotCount = (Math.max(...all) - first) / SLOT_MINUTES + 1;
-  const open = new Set<number>();
-  used.forEach((dayStarts, d) => {
-    for (const m of dayStarts) open.add(d * slotCount + (m - first) / SLOT_MINUTES);
-  });
-  const day0 = days[0];
-  const gridStart = new Date(day0.getFullYear(), day0.getMonth(), day0.getDate(), 0, first);
-  const grid: Grid = {
-    gridStart: gridStart.toISOString().replace(/\.\d{3}Z$/, "Z"),
-    dayCount: days.length,
-    slotCount,
-    sessionMinutes,
-  };
-  if (open.size < days.length * slotCount) grid.openCells = [...open].sort((a, b) => a - b);
-  return grid;
-}

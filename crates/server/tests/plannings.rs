@@ -316,3 +316,35 @@ async fn sessions() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(p["fields"]["sessionMinutes"], "planning.grid_invalid");
 }
+
+#[tokio::test]
+async fn raid_start_window() {
+    let state = memory_state("plannings_raid_start").await;
+    let router = fixture_router(state.clone());
+
+    // 1 jour de 16:00 à 23:00 (28 cases), raid de 2 h, début entre 16:00 et 21:00.
+    let starts: Vec<u16> = (0..=20).collect();
+    let grid = json!({"dayCount": 1, "slotCount": 28, "sessionMinutes": 120, "startCells": starts});
+    let (status, created) = create(&router, &state, grid).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let id = created["planningId"].as_str().unwrap().to_owned();
+    let (_, text) = send(&router, Method::GET, &format!("/api/plannings/{id}")).await;
+    let public: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(public["startCells"], json!(starts));
+    // Les dispos sont libres dans les cases ouvertes.
+    let cells: Vec<u16> = (0..12).collect();
+    let (status, _) = add(
+        &router,
+        &state,
+        &id,
+        json!({"pseudo": "Kael", "cells": cells}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    // Un début à 21:15 ne laisse pas 2 h avant la fin de la grille.
+    let grid = json!({"dayCount": 1, "slotCount": 28, "sessionMinutes": 120, "startCells": [21]});
+    let (status, p) = create(&router, &state, grid).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(p["fields"]["startCells"], "planning.grid_invalid");
+}

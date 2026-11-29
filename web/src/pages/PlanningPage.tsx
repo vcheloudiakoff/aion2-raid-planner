@@ -43,7 +43,7 @@ import { SessionOverview, SessionPicker } from "../components/PlanningSessions";
 import { t, useLang } from "../i18n";
 import { NOTE_MAX, chars, errorText, useFieldErrors } from "../lib/form";
 import { instanceLabel } from "../lib/labels";
-import { bestWindows, copyDay, durationText, counts, dayHeaders, entryRanges, openCellsOf, rangeLabel, toCsv, type Window } from "../lib/planningGrid";
+import { bestWindows, copyDay, durationText, counts, dayHeaders, entryRanges, isSessionList, openCellsOf, rangeLabel, toCsv, type Window } from "../lib/planningGrid";
 import { readCandidatePrefs, writeCandidatePrefs } from "../lib/storage";
 import { timeZoneLabel } from "../lib/time";
 import { TITLE_MAX } from "./NewPlanning";
@@ -476,8 +476,8 @@ function EntryEditor({ planning, reference, entry, mine, onCancel, onSaved, onRe
         </div>
 
         <div>
-          <p className={labelClass}>{t(planning.sessionMinutes ? "planning.sessions.label" : "planning.form.cells")}</p>
-          {planning.sessionMinutes ? (
+          <p className={labelClass}>{t(isSessionList(planning) ? "planning.sessions.label" : "planning.form.cells")}</p>
+          {planning.sessionMinutes && isSessionList(planning) ? (
             <>
               <p className="mt-1 text-meta text-ink-secondary">
                 {t("planning.sessions.hint", { duration: durationText(planning.sessionMinutes) })}
@@ -487,6 +487,9 @@ function EntryEditor({ planning, reference, entry, mine, onCancel, onSaved, onRe
             </>
           ) : (
             <>
+          {planning.sessionMinutes && (
+            <p className="mt-1 text-meta text-ink-secondary">{t("planning.raid.hint", { duration: durationText(planning.sessionMinutes) })}</p>
+          )}
           <p className="mt-1 text-meta text-ink-secondary">{t("planning.form.cellsHint", { minutes: planning.slotMinutes })}</p>
           <div className="mt-2">
             <RangeAdder planning={planning} selected={cells} onChange={setCells} />
@@ -614,12 +617,18 @@ function Overview({ planning: p, reference }: { planning: Planning; reference: R
   const ids = useId();
   const [picked, setPicked] = useState<number | null>(null);
   const instance = reference?.instances.find((i) => i.id === p.instance);
-  const [length, setLength] = useState(() =>
+  const [chosenLength, setLength] = useState(() =>
     Math.min(p.slotCount, Math.max(1, Math.round((instance?.durationMin ?? 120) / p.slotMinutes))),
   );
+  // Planning de raid : durée fixée par l'organisateur, débuts limités à sa fenêtre.
+  const raid = !!p.sessionMinutes && !!p.startCells;
+  const length = raid ? (p.sessionMinutes ?? 0) / p.slotMinutes : chosenLength;
   const [chosen, setChosen] = useState<Window | null>(null);
   const heat = useMemo(() => counts(p), [p]);
-  const windows = useMemo(() => bestWindows(p, length), [p, length]);
+  const windows = useMemo(
+    () => bestWindows(p, length, 5, p.startCells ? new Set(p.startCells) : undefined),
+    [p, length],
+  );
   const headers = dayHeaders(p, lang);
   const highlight = useMemo(() => {
     if (!chosen) return undefined;
@@ -640,7 +649,7 @@ function Overview({ planning: p, reference }: { planning: Planning; reference: R
       </h2>
       {total === 0 ? (
         <p className="mt-2 text-meta text-ink-secondary">{t("planning.empty")}</p>
-      ) : p.sessionMinutes ? (
+      ) : isSessionList(p) ? (
         <SessionOverview planning={p} names={(entries) => <NameList entries={entries} reference={reference} />} />
       ) : (
         <>
@@ -670,7 +679,10 @@ function Overview({ planning: p, reference }: { planning: Planning; reference: R
             </div>
           )}
 
-          <h3 className="mt-6 text-label">{t("planning.best")}</h3>
+          <h3 className="mt-6 text-label">{t(raid ? "planning.raid.best" : "planning.best")}</h3>
+          {raid ? (
+            <p className="mt-1 text-meta text-ink-secondary">{t("planning.raid.bestHint", { duration: durationText(p.sessionMinutes ?? 0) })}</p>
+          ) : (
           <label className="mt-2 flex items-center gap-2 text-meta text-ink-secondary">
             {t("planning.best.duration")}
             <select
@@ -692,6 +704,7 @@ function Overview({ planning: p, reference }: { planning: Planning; reference: R
                 ))}
             </select>
           </label>
+          )}
           {windows.length === 0 ? (
             <p className="mt-2 text-meta text-ink-secondary">{t("planning.best.none")}</p>
           ) : (

@@ -181,7 +181,8 @@ impl From<PlanningError> for Code {
             PlanningError::ReferenceUnknown => Code::ReferenceUnknown,
             PlanningError::GridInvalid
             | PlanningError::OpenCellsInvalid
-            | PlanningError::SessionMinutesInvalid => Code::PlanningGridInvalid,
+            | PlanningError::SessionMinutesInvalid
+            | PlanningError::StartCellsInvalid => Code::PlanningGridInvalid,
             PlanningError::PseudoInvalid => Code::CandidaturePseudoInvalid,
             PlanningError::CellsInvalid => Code::PlanningCellsInvalid,
         }

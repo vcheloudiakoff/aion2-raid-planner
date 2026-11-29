@@ -1,7 +1,9 @@
-// Écran `/plan/new` : créer un planning de séances. Un seul écran : titre, semaine datée (du … au …)
-// ou semaine type récurrente, instance facultative, durée d'une séance (celle de l'instance par
-// défaut), heures de rendez-vous de chaque jour (plusieurs par jour, au quart d'heure, recopiables
-// sur tous les jours ; aucune = jour sans séance), puis options facultatives (note, Discord). Ensuite l'étape « Liens créés » : lien privé de l'organisateur et lien à
+// Écran `/plan/new` : créer un planning de raid. Un seul écran : titre, semaine datée (du … au …) ou
+// semaine type récurrente, instance facultative, durée du raid (celle de l'instance par défaut),
+// fenêtre de début de chaque jour (« le raid commence entre 16:00 et 21:00 », au quart d'heure,
+// recopiable sur tous les jours ; aucune = pas de raid ce jour-là), puis options facultatives (note,
+// Discord). Les joueurs cocheront ensuite leurs dispos, de la première heure de début à la dernière
+// plus la durée du raid. Ensuite l'étape « Liens créés » : lien privé de l'organisateur et lien à
 // partager. Les liens sont gardés sur cet appareil (`plannings.v1`). Heures saisies en heure locale,
 // envoyées en UTC (AD-11).
 
@@ -15,14 +17,14 @@ import { CopyChip } from "../components/CopyChip";
 import { DiscordField, NoteField, controlClass, labelClass } from "../components/EventFields";
 import { t, useLang, type MessageKey } from "../i18n";
 import { NOTE_MAX, chars, errorText, useFieldErrors } from "../lib/form";
-import { DAY_COUNT_MAX, SLOT_MINUTES, daysOf, durationText, localDateInput, sessionGridOf } from "../lib/planningGrid";
+import { DAY_COUNT_MAX, SLOT_MINUTES, daysOf, durationText, localDateInput, raidGridOf, windowEnd, type StartWindow } from "../lib/planningGrid";
 import { timeZoneLabel } from "../lib/time";
 
 export const TITLE_MAX = 60;
 const TIMES = Array.from({ length: 1440 / SLOT_MINUTES }, (_, i) => i * SLOT_MINUTES);
 const timeText = (m: number) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
-const DEFAULT_STARTS: readonly number[] = [20 * 60];
-/** Durées proposées pour une séance : de 30 min à 6 h, au quart d'heure. */
+const DEFAULT_WINDOW: StartWindow = { from: 19 * 60, to: 21 * 60 };
+/** Durées proposées pour un raid : de 30 min à 6 h, au quart d'heure. */
 const DURATIONS = Array.from({ length: 23 }, (_, i) => 30 + i * 15);
 const DEFAULT_DURATION = 120;
 
@@ -68,9 +70,10 @@ function Form({ reference, now, onCreated }: FormProps) {
     d.setDate(d.getDate() + 7);
     return localDateInput(d);
   });
-  // Heures de début par jour, rangées par date (planning daté) ou par jour de semaine : changer les
-  // dates garde ce qui a été saisi pour les jours restants. Un jour jamais touché a l'heure par défaut.
-  const [startsByDay, setStartsByDay] = useState<Record<string, readonly number[]>>({});
+  // Fenêtre de début par jour, rangée par date (planning daté) ou par jour de semaine : changer les
+  // dates garde ce qui a été saisi pour les jours restants. Un jour jamais touché a la fenêtre par
+  // défaut ; null = pas de raid ce jour-là.
+  const [windowsByDay, setWindowsByDay] = useState<Record<string, StartWindow | null>>({});
   const [instance, setInstance] = useState("");
   // Durée choisie à la main ; sinon celle de l'instance, sinon 2 h.
   const [chosenDuration, setChosenDuration] = useState<number | null>(null);
@@ -87,18 +90,19 @@ function Form({ reference, now, onCreated }: FormProps) {
   const daysOrReason = daysOf(choice, today);
   const days = typeof daysOrReason === "string" ? [] : daysOrReason;
   const keys = days.map((d, i) => (recurring ? `w${i}` : localDateInput(d)));
-  const starts = keys.map((k) => startsByDay[k] ?? DEFAULT_STARTS);
-  const setStarts = (key: string, next: readonly number[]) => setStartsByDay((all) => ({ ...all, [key]: next }));
-  const copyToAll = (from: readonly number[]) => setStartsByDay((all) => ({ ...all, ...Object.fromEntries(keys.map((k) => [k, from])) }));
+  const windows = keys.map((k) => (k in windowsByDay ? windowsByDay[k] : DEFAULT_WINDOW));
+  const setWindow = (key: string, next: StartWindow | null) => setWindowsByDay((all) => ({ ...all, [key]: next }));
+  const copyToAll = (from: StartWindow | null) => setWindowsByDay((all) => ({ ...all, ...Object.fromEntries(keys.map((k) => [k, from])) }));
   const dayLabel = new Intl.DateTimeFormat(lang, recurring ? { weekday: "long" } : { weekday: "long", day: "numeric", month: "long" });
   const instanceDuration = instances.find((i) => i.id === instance)?.durationMin;
   const duration = chosenDuration ?? (instanceDuration && DURATIONS.includes(instanceDuration) ? instanceDuration : DEFAULT_DURATION);
 
-  const grid = sessionGridOf(choice, starts, duration, today);
+  const grid = raidGridOf(choice, windows, duration, today);
   let reason: MessageKey | null = null;
   if (grid === "dates") reason = "planning.new.reason.dates";
   else if (grid === "range") reason = "planning.new.reason.range";
   else if (grid === "empty") reason = "planning.new.reason.empty";
+  else if (grid === "span") reason = "planning.new.reason.span";
   else if (chars(title) > TITLE_MAX) reason = "planning.new.reason.title";
   else if (chars(note) > NOTE_MAX) reason = "new.reason.note";
 
@@ -260,71 +264,75 @@ function Form({ reference, now, onCreated }: FormProps) {
         </div>
 
         <fieldset>
-          <legend className={labelClass}>{t("planning.new.sessions")}</legend>
+          <legend className={labelClass}>{t("planning.new.starts")}</legend>
           <p className="text-meta text-ink-secondary">{t("new.timezone", { zone: timeZoneLabel(lang) })}</p>
-          <p className="mt-1 text-meta text-ink-secondary">{t("planning.new.sessionsHint", { duration: durationText(duration) })}</p>
+          <p className="mt-1 text-meta text-ink-secondary">{t("planning.new.startsHint", { duration: durationText(duration) })}</p>
           <ul className="mt-2 flex flex-col gap-2">
             {days.map((date, d) => {
               const key = keys[d];
-              const dayStarts = starts[d];
+              const w = windows[d];
               const day = dayLabel.format(date);
+              const timeSelect = (value: number, aria: string, onPick: (m: number) => void) => (
+                <select
+                  aria-label={aria}
+                  value={value}
+                  onChange={(e) => onPick(Number(e.target.value))}
+                  className={`${controlClass.replace("mt-1 ", "")} flex-1`}
+                >
+                  {TIMES.map((x) => (
+                    <option key={x} value={x}>
+                      {timeText(x)}
+                    </option>
+                  ))}
+                </select>
+              );
               return (
                 <li key={key} data-testid="planning-day" className="rounded-md border border-border p-2">
                   <div className="flex min-h-tap items-center justify-between gap-2">
                     <span className="text-label first-letter:uppercase">{day}</span>
-                    {dayStarts.length === 0 && <span className="text-meta text-ink-secondary">{t("planning.new.dayClosed")}</span>}
+                    {w ? (
+                      <button
+                        type="button"
+                        aria-label={t("planning.new.dayOff", { day })}
+                        onClick={() => setWindow(key, null)}
+                        className="min-h-tap min-w-tap shrink-0 rounded-md border border-border text-label text-ink-secondary"
+                      >
+                        ✕
+                      </button>
+                    ) : (
+                      <span className="text-meta text-ink-secondary">{t("planning.new.dayClosed")}</span>
+                    )}
                   </div>
-                  {dayStarts.map((m, n) => {
-                    const label = { n: n + 1, day };
-                    return (
-                      <div key={n} className="mt-2 flex items-center gap-2">
-                        <select
-                          aria-label={t("planning.new.sessionStart", label)}
-                          value={m}
-                          onChange={(e) =>
-                            setStarts(
-                              key,
-                              dayStarts.map((x, k) => (k === n ? Number(e.target.value) : x)),
-                            )
-                          }
-                          className={`${controlClass.replace("mt-1 ", "")} flex-1`}
-                        >
-                          {TIMES.map((x) => (
-                            <option key={x} value={x}>
-                              {timeText(x)}
-                            </option>
-                          ))}
-                        </select>
-                        <span className="shrink-0 text-meta text-ink-secondary">
-                          {t("planning.new.sessionEnd", { end: timeText((m + duration) % 1440) })}
-                        </span>
-                        <button
-                          type="button"
-                          aria-label={t("planning.new.sessionRemove", label)}
-                          onClick={() => setStarts(key, dayStarts.filter((_, k) => k !== n))}
-                          className="min-h-tap min-w-tap shrink-0 rounded-md border border-border text-label text-ink-secondary"
-                        >
-                          ✕
-                        </button>
+                  {w ? (
+                    <>
+                      <div className="mt-1 flex items-center gap-2">
+                        <span className="shrink-0 text-meta text-ink-secondary">{t("planning.new.startBetween")}</span>
+                        {timeSelect(w.from, t("planning.new.startFrom", { day }), (m) => setWindow(key, { ...w, from: m }))}
+                        <span className="shrink-0 text-meta text-ink-secondary">{t("planning.new.startAnd")}</span>
+                        {timeSelect(w.to, t("planning.new.startTo", { day }), (m) => setWindow(key, { ...w, to: m }))}
                       </div>
-                    );
-                  })}
+                      <p className="mt-1 text-meta text-ink-secondary">
+                        {t("planning.new.startSpan", {
+                          from: timeText(w.from),
+                          end: timeText((windowEnd(w) + duration) % 1440),
+                        })}
+                      </p>
+                    </>
+                  ) : null}
                   <div className="mt-2 grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const last = dayStarts[dayStarts.length - 1];
-                        const next = last === undefined ? DEFAULT_STARTS[0] : (last + duration) % 1440;
-                        setStarts(key, [...dayStarts, next]);
-                      }}
-                      className="min-h-tap rounded-md border border-border px-2 text-label text-ink-primary"
-                    >
-                      {t("planning.new.sessionAdd")}
-                    </button>
+                    {!w && (
+                      <button
+                        type="button"
+                        onClick={() => setWindow(key, DEFAULT_WINDOW)}
+                        className="min-h-tap rounded-md border border-border px-2 text-label text-ink-primary"
+                      >
+                        {t("planning.new.dayOn")}
+                      </button>
+                    )}
                     {days.length > 1 && (
                       <button
                         type="button"
-                        onClick={() => copyToAll(dayStarts)}
+                        onClick={() => copyToAll(w)}
                         className="min-h-tap rounded-md border border-border px-2 text-label text-ink-primary"
                       >
                         {t("planning.new.copyAll")}

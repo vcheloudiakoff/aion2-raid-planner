@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Planning } from "../api/plannings";
-import { addRange, bestWindows, cellStart, copyDay, counts, durationText, mondayOf, rangesOf, sessionGridOf, sessionsOf, toCsv, visibleRows } from "./planningGrid";
+import { addRange, bestWindows, raidGridOf, cellStart, copyDay, counts, durationText, mondayOf, rangesOf, sessionsOf, toCsv, visibleRows } from "./planningGrid";
 
 function planning(entries: Planning["entries"], patch: Partial<Planning> = {}): Planning {
   return {
@@ -105,28 +105,36 @@ describe("création", () => {
   const dated = { recurring: false, fromDate: "2026-11-28", toDate: "2026-12-05" };
 
   it("borne la période datée", () => {
-    expect(sessionGridOf({ ...dated, toDate: "2026-11-27" }, [[h(20)]], 120)).toBe("range");
-    expect(sessionGridOf({ ...dated, toDate: "2026-12-12" }, [[h(20)]], 120)).toBe("range");
-    expect(sessionGridOf({ ...dated, fromDate: "" }, [[h(20)]], 120)).toBe("dates");
-    expect(sessionGridOf(dated, [], 120)).toBe("empty");
+    const w = [{ from: h(20), to: h(21) }];
+    expect(raidGridOf({ ...dated, toDate: "2026-11-27" }, w, 120)).toBe("range");
+    expect(raidGridOf({ ...dated, toDate: "2026-12-12" }, w, 120)).toBe("range");
+    expect(raidGridOf({ ...dated, fromDate: "" }, w, 120)).toBe("dates");
+    expect(raidGridOf(dated, [], 120)).toBe("empty");
   });
 
-  it("ouvre une case par heure de début, de la première à la dernière", () => {
+  it("ouvre la fenêtre de début plus la durée du raid", () => {
     const one = { ...dated, toDate: "2026-11-29" };
-    // Samedi 19:30 et 21:30, dimanche 16:00.
-    const g = sessionGridOf(one, [[h(19) + 30, h(21) + 30], [h(16)]], 120);
+    // Samedi : début entre 16:00 et 21:00, raid de 2 h → dispos de 16:00 à 23:00. Dimanche fermé.
+    const g = raidGridOf(one, [{ from: h(16), to: h(21) }, null], 120);
     if (typeof g === "string") throw new Error(g);
-    expect(g.sessionMinutes).toBe(120);
     expect(new Date(g.gridStart).getHours()).toBe(16);
-    expect(g.slotCount).toBe(23);
-    expect(g.openCells).toEqual([14, 22, 23]);
+    expect(g).toMatchObject({ slotCount: 28, sessionMinutes: 120, openCells: Array.from({ length: 28 }, (_, i) => i) });
+    expect(g.startCells).toEqual(Array.from({ length: 21 }, (_, i) => i));
+    expect(raidGridOf(one, [null, null], 120)).toBe("empty");
+    expect(raidGridOf(one, [{ from: h(0), to: h(1) }, { from: h(22), to: h(23) }], 120)).toBe("span");
+  });
+
+  it("classe les heures de début permises seulement", () => {
+    const p = planning([entry("a", [0, 1, 2, 3]), entry("b", [1, 2, 3])], { slotCount: 4, dayCount: 1 });
+    expect(bestWindows(p, 2)[0]).toMatchObject({ from: 1, to: 3 });
+    expect(bestWindows(p, 2, 5, new Set([0])).map((w) => [w.from, w.entries.length])).toEqual([[0, 1]]);
   });
 
   it("part du lundi pour une semaine type", () => {
     const saturday = new Date(2026, 10, 28, 15);
     expect(mondayOf(saturday).getDate()).toBe(23);
-    const g = sessionGridOf({ recurring: true, fromDate: "", toDate: "" }, Array(7).fill([h(20)]), 120, saturday);
-    expect(g).toMatchObject({ dayCount: 7, slotCount: 1 });
+    const g = raidGridOf({ recurring: true, fromDate: "", toDate: "" }, Array(7).fill({ from: h(20), to: h(21) }), 120, saturday);
+    expect(g).toMatchObject({ dayCount: 7, slotCount: 12 });
     expect(g).not.toHaveProperty("openCells");
   });
 });
