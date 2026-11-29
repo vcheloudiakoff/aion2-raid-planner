@@ -505,6 +505,7 @@
   "planning.organizer": "Organisateur",
   "planning.settings": "Réglages",
   "planning.schedule.title": "Horaires du raid",
+  "planning.schedule.edit": "Modifier les horaires du raid",
   "planning.schedule.hint": "Change les dates, la durée ou les heures de début. Les dispos déjà données restent là où elles tombent encore dans les nouveaux horaires ; le reste est retiré.",
   "planning.schedule.save": "Enregistrer les horaires",
   "planning.schedule.saved": "Horaires enregistrés.",

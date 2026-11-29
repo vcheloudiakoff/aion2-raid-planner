@@ -239,8 +239,8 @@ pub async fn update_details(
     planning_view(state, planning_id).await
 }
 
-/// L'organisateur change dates, durée et heures de début. Le type (daté ou semaine type) ne change
-/// pas. Les dispos déjà données sont recalées sur la nouvelle grille par l'heure qu'elles couvrent ;
+/// L'organisateur change dates, durée et heures de début ; tout planning devient alors un planning
+/// de raid (fenêtre de début). Le type (daté ou semaine type) ne change pas. Les dispos déjà données sont recalées sur la nouvelle grille par l'heure qu'elles couvrent ;
 /// celles qui tombent hors de la nouvelle grille sont perdues.
 pub async fn update_grid(
     state: &AppState,
@@ -266,6 +266,10 @@ pub async fn update_grid(
             day_count: old.day_count,
             slot_count: old.slot_count,
             slot_minutes: old.slot_minutes,
+            span_minutes: match (old.session_minutes, &old.start_cells) {
+                (Some(m), None) => m,
+                _ => old.slot_minutes,
+            },
         };
         for entry in plannings::entries(&mut *tx, planning_id).await? {
             let cells = remap_cells(shape, &grid, &entry.cells);

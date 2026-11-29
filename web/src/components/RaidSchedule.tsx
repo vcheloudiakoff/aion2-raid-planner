@@ -16,6 +16,7 @@ import {
   daysOf,
   durationText,
   localDateInput,
+  openCellsOf,
   raidGridOf,
   windowEnd,
   type Grid,
@@ -54,20 +55,37 @@ export function newSchedule(today: Date): Schedule {
 const MIN_MS = 60_000;
 const minutesOfDay = (ms: number, midnight: Date) => Math.round((ms - midnight.getTime()) / MIN_MS);
 
+/** Heures de début (minutes depuis le minuit du jour) d'un jour d'un planning existant : sa fenêtre
+ * de début ; pour un planning à séances, ses séances ; pour une grille libre, de sa première case
+ * ouverte jusqu'à la dernière heure où un raid de `duration` tient encore. */
+function startsOfDay(p: Planning, d: number, day: Date, duration: number): number[] {
+  const inDay = (c: number) => Math.floor(c / p.slotCount) === d;
+  const minutes = (c: number) => minutesOfDay(cellStart(p, c), day);
+  if (p.startCells) return p.startCells.filter(inDay).map(minutes);
+  const open = [...openCellsOf(p)].filter(inDay).sort((a, b) => a - b);
+  if (open.length === 0) return [];
+  if (p.sessionMinutes) return open.map(minutes);
+  const first = minutes(open[0]);
+  const end = minutes(open[open.length - 1]) + p.slotMinutes;
+  const last = end - duration - ((end - duration - first) % SLOT_MINUTES);
+  return [first, Math.max(first, last)];
+}
+
 /** Horaires d'un planning existant, relus en heure locale, et le jour de référence (premier jour) à
- * passer à `scheduleState` pour qu'une semaine type garde sa semaine. */
+ * passer à `scheduleState` pour qu'une semaine type garde sa semaine. Un planning créé avant la
+ * fenêtre de début (grille libre, séances) reçoit des horaires équivalents. */
 export function scheduleOf(p: Planning): { schedule: Schedule; base: Date } {
   const firstMs = cellStart(p, 0);
   const f = new Date(firstMs);
   const base = new Date(f.getFullYear(), f.getMonth(), f.getDate());
   const windowsByDay: Record<string, StartWindow | null> = {};
-  const starts = p.startCells ?? [];
+  const duration = p.sessionMinutes ?? DEFAULT_DURATION;
   let lastDay = base;
   for (let d = 0; d < p.dayCount; d++) {
     const day = new Date(base.getFullYear(), base.getMonth(), base.getDate() + d);
     lastDay = day;
     const key = p.recurring ? `w${d}` : localDateInput(day);
-    const mine = starts.filter((c) => Math.floor(c / p.slotCount) === d).map((c) => minutesOfDay(cellStart(p, c), day));
+    const mine = startsOfDay(p, d, day, duration);
     // Au-delà de minuit, `to` repasse sous 1440 : `windowEnd` le relit comme le lendemain.
     windowsByDay[key] = mine.length === 0 ? null : { from: Math.min(...mine), to: Math.max(...mine) % 1440 };
   }
@@ -76,7 +94,7 @@ export function scheduleOf(p: Planning): { schedule: Schedule; base: Date } {
       recurring: p.recurring,
       fromDate: localDateInput(base),
       toDate: localDateInput(lastDay),
-      chosenDuration: p.sessionMinutes ?? DEFAULT_DURATION,
+      chosenDuration: duration,
       windowsByDay,
     },
     base,
@@ -308,11 +326,22 @@ interface EditorProps {
   planning: Planning;
   secret: string;
   onChanged: (p: Planning) => void;
+  /** Id du bloc, pour l'ouvrir depuis le bouton du haut de la page. */
+  id?: string;
+}
+
+/** Ouvre le bloc des horaires et l'amène à l'écran. */
+export function openScheduleEditor(id: string) {
+  const el = document.getElementById(id);
+  if (!(el instanceof HTMLDetailsElement)) return;
+  el.open = true;
+  el.scrollIntoView?.({ behavior: "smooth", block: "start" });
+  el.querySelector("summary")?.focus();
 }
 
 /** L'organisateur change dates, durée et heures de début ; replié par défaut. Le serveur garde les
  * dispos là où elles tombent encore dans les nouveaux horaires. */
-export function RaidScheduleEditor({ planning: p, secret, onChanged }: EditorProps) {
+export function RaidScheduleEditor({ planning: p, secret, onChanged, id }: EditorProps) {
   const ids = useId();
   const [{ schedule: initial, base }, setOrigin] = useState(() => scheduleOf(p));
   const [schedule, setSchedule] = useState(initial);
@@ -346,7 +375,7 @@ export function RaidScheduleEditor({ planning: p, secret, onChanged }: EditorPro
   }
 
   return (
-    <details className="mt-6 rounded-md border border-border px-3" data-testid="schedule-editor">
+    <details id={id} className="mt-6 rounded-md border border-border px-3" data-testid="schedule-editor">
       <summary className="flex min-h-tap cursor-pointer items-center text-label">{t("planning.schedule.title")}</summary>
       <form noValidate onSubmit={save} className="flex flex-col gap-5 pb-4">
         <p className="text-meta text-ink-secondary">{t("planning.schedule.hint")}</p>

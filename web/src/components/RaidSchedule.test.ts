@@ -33,4 +33,27 @@ describe("horaires d'un planning existant", () => {
     if (typeof state.grid === "string") throw new Error(state.grid);
     expect(state.grid.gridStart).toBe(p.gridStart);
   });
+
+  it("donne des horaires à une grille libre créée avant", () => {
+    // Samedi 16:00 → 23:00 en cases de 30 min, dimanche fermé ; raid de 2 h par défaut.
+    const sat = new Date(2026, 11, 5, 16);
+    const p: Planning = {
+      id: "p".repeat(22), title: "", note: "", recurring: false, entries: [],
+      gridStart: sat.toISOString(), dayCount: 2, slotCount: 14, slotMinutes: 30,
+      openCells: Array.from({ length: 14 }, (_, i) => i),
+    };
+    const { schedule } = scheduleOf(p);
+    expect(Object.values(schedule.windowsByDay)).toEqual([{ from: h(16), to: h(21) }, null]);
+    expect(schedule.chosenDuration).toBe(120);
+  });
+
+  it("donne des horaires à un planning à séances", () => {
+    const sat = new Date(2026, 11, 5, 19, 30);
+    const p: Planning = {
+      id: "p".repeat(22), title: "", note: "", recurring: false, entries: [],
+      gridStart: sat.toISOString(), dayCount: 1, slotCount: 9, slotMinutes: 15,
+      openCells: [0, 8], sessionMinutes: 120,
+    };
+    expect(Object.values(scheduleOf(p).schedule.windowsByDay)).toEqual([{ from: h(19) + 30, to: h(21) + 30 }]);
+  });
 });

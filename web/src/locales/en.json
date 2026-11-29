@@ -505,6 +505,7 @@
   "planning.organizer": "Organizer",
   "planning.settings": "Settings",
   "planning.schedule.title": "Raid times",
+  "planning.schedule.edit": "Edit the raid times",
   "planning.schedule.hint": "Change the dates, the length or the start times. Availability already given stays where it still fits the new times; the rest is removed.",
   "planning.schedule.save": "Save the times",
   "planning.schedule.saved": "Times saved.",

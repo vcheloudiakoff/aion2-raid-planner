@@ -306,6 +306,9 @@ pub struct GridShape {
     pub day_count: u32,
     pub slot_count: u32,
     pub slot_minutes: u32,
+    /// Durée couverte par une case cochée : `slot_minutes`, ou la séance entière pour un planning à
+    /// séances à cocher (une case cochée y dit « je fais la séance qui commence ici »).
+    pub span_minutes: u32,
 }
 
 /// Recale des cases cochées sur une nouvelle grille, par l'heure réelle qu'elles couvrent : une case
@@ -325,7 +328,7 @@ pub fn remap_cells(old: GridShape, new: &ValidGrid, cells: &[u16]) -> Vec<u16> {
         let t0 = old.grid_start.unix_seconds()
             + i64::from(d) * 86_400
             + i64::from(r) * i64::from(old.slot_minutes) * 60;
-        let t1 = t0 + i64::from(old.slot_minutes) * 60;
+        let t1 = t0 + i64::from(old.span_minutes) * 60;
         let mut t = t0;
         while t < t1 {
             let offset = t - start;
@@ -659,6 +662,7 @@ mod tests {
             day_count: 1,
             slot_count: 4,
             slot_minutes: 30,
+            span_minutes: 30,
         };
         let new = ValidGrid {
             recurring: false,
@@ -671,6 +675,12 @@ mod tests {
         };
         // 17:00 hors grille ; 17:30 → 0 et 1 ; 18:00 fermé ; 18:30 fermé.
         assert_eq!(remap_cells(old, &new, &[0, 1, 2, 3]), [0, 1]);
+        // Séance cochée à 17:00 pour 1 h : couvre 17:30 → 0 et 1.
+        let session = GridShape {
+            span_minutes: 60,
+            ..old
+        };
+        assert_eq!(remap_cells(session, &new, &[0]), [0, 1]);
     }
 
     #[test]

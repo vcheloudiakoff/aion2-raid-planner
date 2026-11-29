@@ -40,7 +40,9 @@ import { DiscordField, NoteField, controlClass, labelClass } from "../components
 import { PlanningGrid } from "../components/PlanningGrid";
 import { MyRanges, RangeAdder } from "../components/PlanningRanges";
 import { SessionOverview, SessionPicker } from "../components/PlanningSessions";
-import { RaidScheduleEditor } from "../components/RaidSchedule";
+import { RaidScheduleEditor, openScheduleEditor } from "../components/RaidSchedule";
+
+const SCHEDULE_EDITOR_ID = "planning-schedule-editor";
 import { t, useLang } from "../i18n";
 import { NOTE_MAX, chars, errorText, useFieldErrors } from "../lib/form";
 import { instanceLabel } from "../lib/labels";
@@ -176,6 +178,23 @@ export default function PlanningPage({ reference, kind }: Props) {
   return (
     <main className="mx-auto max-w-content px-3 py-6 min-[360px]:px-4">
       <Summary planning={planning} reference={reference} />
+      {organizer && kind === "organizer" && (
+        <button
+          type="button"
+          onClick={() => openScheduleEditor(SCHEDULE_EDITOR_ID)}
+          className="mt-3 flex min-h-tap w-full items-center justify-center rounded-md border border-border px-4 text-label text-ink-primary"
+        >
+          {t("planning.schedule.edit")}
+        </button>
+      )}
+      {organizer && kind !== "organizer" && (
+        <Link
+          to={`/po/${organizer}`}
+          className="mt-3 flex min-h-tap items-center justify-center rounded-md border border-border px-4 text-label text-ink-primary no-underline"
+        >
+          {t("planning.manage")}
+        </Link>
+      )}
 
       {editing ? (
         <EntryEditor
@@ -248,14 +267,6 @@ export default function PlanningPage({ reference, kind }: Props) {
             navigate("/", { replace: true });
           }}
         />
-      )}
-      {organizer && kind !== "organizer" && (
-        <Link
-          to={`/po/${organizer}`}
-          className="mt-8 flex min-h-tap items-center justify-center rounded-md border border-border px-4 text-label text-ink-primary no-underline"
-        >
-          {t("planning.manage")}
-        </Link>
       )}
     </main>
   );
@@ -965,7 +976,7 @@ function OrganizerTools({ planning: p, reference, secret, onChanged, onDeleted }
         </div>
       </div>
 
-      {p.startCells && <RaidScheduleEditor planning={p} secret={secret} onChanged={onChanged} />}
+      <RaidScheduleEditor id={SCHEDULE_EDITOR_ID} planning={p} secret={secret} onChanged={onChanged} />
 
       <form noValidate onSubmit={save} className="mt-6 flex flex-col gap-4">
         <h3 className="text-label">{t("planning.settings")}</h3>
