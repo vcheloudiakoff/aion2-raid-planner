@@ -39,10 +39,11 @@ import { DeadLink } from "../components/DeadLink";
 import { DiscordField, NoteField, controlClass, labelClass } from "../components/EventFields";
 import { PlanningGrid } from "../components/PlanningGrid";
 import { MyRanges, RangeAdder } from "../components/PlanningRanges";
+import { SessionOverview, SessionPicker } from "../components/PlanningSessions";
 import { t, useLang } from "../i18n";
 import { NOTE_MAX, chars, errorText, useFieldErrors } from "../lib/form";
 import { instanceLabel } from "../lib/labels";
-import { bestWindows, copyDay, durationText, counts, dayHeaders, openCellsOf, rangeLabel, rangesOf, toCsv, type Window } from "../lib/planningGrid";
+import { bestWindows, copyDay, durationText, counts, dayHeaders, entryRanges, openCellsOf, rangeLabel, toCsv, type Window } from "../lib/planningGrid";
 import { readCandidatePrefs, writeCandidatePrefs } from "../lib/storage";
 import { timeZoneLabel } from "../lib/time";
 import { TITLE_MAX } from "./NewPlanning";
@@ -475,7 +476,17 @@ function EntryEditor({ planning, reference, entry, mine, onCancel, onSaved, onRe
         </div>
 
         <div>
-          <p className={labelClass}>{t("planning.form.cells")}</p>
+          <p className={labelClass}>{t(planning.sessionMinutes ? "planning.sessions.label" : "planning.form.cells")}</p>
+          {planning.sessionMinutes ? (
+            <>
+              <p className="mt-1 text-meta text-ink-secondary">
+                {t("planning.sessions.hint", { duration: durationText(planning.sessionMinutes) })}
+              </p>
+              <SessionPicker planning={planning} selected={cells} onChange={setCells} />
+              <p className="mt-2 text-meta text-ink-secondary">{t("planning.sessions.selected", { n: cells.size })}</p>
+            </>
+          ) : (
+            <>
           <p className="mt-1 text-meta text-ink-secondary">{t("planning.form.cellsHint", { minutes: planning.slotMinutes })}</p>
           <div className="mt-2">
             <RangeAdder planning={planning} selected={cells} onChange={setCells} />
@@ -526,6 +537,8 @@ function EntryEditor({ planning, reference, entry, mine, onCancel, onSaved, onRe
           <p className="mt-2 text-meta text-ink-secondary">
             {t("planning.form.selected", { duration: durationText(cells.size * planning.slotMinutes) })}
           </p>
+            </>
+          )}
           {errorLine("cells")}
         </div>
 
@@ -627,6 +640,8 @@ function Overview({ planning: p, reference }: { planning: Planning; reference: R
       </h2>
       {total === 0 ? (
         <p className="mt-2 text-meta text-ink-secondary">{t("planning.empty")}</p>
+      ) : p.sessionMinutes ? (
+        <SessionOverview planning={p} names={(entries) => <NameList entries={entries} reference={reference} />} />
       ) : (
         <>
           <p className="mt-1 text-meta text-ink-secondary">{t("planning.overviewHint")}</p>
@@ -758,7 +773,7 @@ function Entries({ planning: p, reference, mineId, organizer, onChanged }: Entri
       </h2>
       <ul className="mt-2 flex flex-col">
         {p.entries.map((e) => {
-          const ranges = rangesOf(e.cells, p.slotCount);
+          const ranges = entryRanges(p, e.cells);
           return (
             <li key={e.id} className="flex items-start gap-2 border-b border-border py-2">
               {e.class ? <ClassIcon classId={e.class} reference={reference} /> : <span className="size-7 shrink-0" />}

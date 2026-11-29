@@ -1,7 +1,7 @@
-// Écran `/plan/new` : créer un planning de disponibilités. Un seul écran : titre, semaine datée (du
-// … au …) ou semaine type récurrente, créneaux de chaque jour (plusieurs par jour, à la demi-heure,
-// recopiables sur tous les jours ; aucun = jour fermé), puis options facultatives
-// (instance, note, Discord). Ensuite l'étape « Liens créés » : lien privé de l'organisateur et lien à
+// Écran `/plan/new` : créer un planning de séances. Un seul écran : titre, semaine datée (du … au …)
+// ou semaine type récurrente, instance facultative, durée d'une séance (celle de l'instance par
+// défaut), heures de rendez-vous de chaque jour (plusieurs par jour, au quart d'heure, recopiables
+// sur tous les jours ; aucune = jour sans séance), puis options facultatives (note, Discord). Ensuite l'étape « Liens créés » : lien privé de l'organisateur et lien à
 // partager. Les liens sont gardés sur cet appareil (`plannings.v1`). Heures saisies en heure locale,
 // envoyées en UTC (AD-11).
 
@@ -15,13 +15,16 @@ import { CopyChip } from "../components/CopyChip";
 import { DiscordField, NoteField, controlClass, labelClass } from "../components/EventFields";
 import { t, useLang, type MessageKey } from "../i18n";
 import { NOTE_MAX, chars, errorText, useFieldErrors } from "../lib/form";
-import { DAY_COUNT_MAX, SLOT_MINUTES, daysOf, gridOf, localDateInput, slotEnd, type Slot } from "../lib/planningGrid";
+import { DAY_COUNT_MAX, SLOT_MINUTES, daysOf, durationText, localDateInput, sessionGridOf } from "../lib/planningGrid";
 import { timeZoneLabel } from "../lib/time";
 
 export const TITLE_MAX = 60;
 const TIMES = Array.from({ length: 1440 / SLOT_MINUTES }, (_, i) => i * SLOT_MINUTES);
 const timeText = (m: number) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
-const DEFAULT_SLOTS: readonly Slot[] = [{ from: 18 * 60, to: 2 * 60 }];
+const DEFAULT_STARTS: readonly number[] = [20 * 60];
+/** Durées proposées pour une séance : de 30 min à 6 h, au quart d'heure. */
+const DURATIONS = Array.from({ length: 23 }, (_, i) => 30 + i * 15);
+const DEFAULT_DURATION = 120;
 
 interface Props {
   reference: ReferenceSet | null;
@@ -65,10 +68,12 @@ function Form({ reference, now, onCreated }: FormProps) {
     d.setDate(d.getDate() + 7);
     return localDateInput(d);
   });
-  // Créneaux par jour, rangés par date (planning daté) ou par jour de semaine : changer les dates
-  // garde ce qui a été saisi pour les jours restants. Un jour jamais touché a les créneaux par défaut.
-  const [slotsByDay, setSlotsByDay] = useState<Record<string, readonly Slot[]>>({});
+  // Heures de début par jour, rangées par date (planning daté) ou par jour de semaine : changer les
+  // dates garde ce qui a été saisi pour les jours restants. Un jour jamais touché a l'heure par défaut.
+  const [startsByDay, setStartsByDay] = useState<Record<string, readonly number[]>>({});
   const [instance, setInstance] = useState("");
+  // Durée choisie à la main ; sinon celle de l'instance, sinon 2 h.
+  const [chosenDuration, setChosenDuration] = useState<number | null>(null);
   const [note, setNote] = useState("");
   const [discordUrl, setDiscordUrl] = useState("");
   const [website, setWebsite] = useState("");
@@ -82,17 +87,18 @@ function Form({ reference, now, onCreated }: FormProps) {
   const daysOrReason = daysOf(choice, today);
   const days = typeof daysOrReason === "string" ? [] : daysOrReason;
   const keys = days.map((d, i) => (recurring ? `w${i}` : localDateInput(d)));
-  const slots = keys.map((k) => slotsByDay[k] ?? DEFAULT_SLOTS);
-  const setSlots = (key: string, next: readonly Slot[]) => setSlotsByDay((all) => ({ ...all, [key]: next }));
-  const copyToAll = (from: readonly Slot[]) => setSlotsByDay((all) => ({ ...all, ...Object.fromEntries(keys.map((k) => [k, from])) }));
+  const starts = keys.map((k) => startsByDay[k] ?? DEFAULT_STARTS);
+  const setStarts = (key: string, next: readonly number[]) => setStartsByDay((all) => ({ ...all, [key]: next }));
+  const copyToAll = (from: readonly number[]) => setStartsByDay((all) => ({ ...all, ...Object.fromEntries(keys.map((k) => [k, from])) }));
   const dayLabel = new Intl.DateTimeFormat(lang, recurring ? { weekday: "long" } : { weekday: "long", day: "numeric", month: "long" });
+  const instanceDuration = instances.find((i) => i.id === instance)?.durationMin;
+  const duration = chosenDuration ?? (instanceDuration && DURATIONS.includes(instanceDuration) ? instanceDuration : DEFAULT_DURATION);
 
-  const grid = gridOf(choice, slots, today);
+  const grid = sessionGridOf(choice, starts, duration, today);
   let reason: MessageKey | null = null;
   if (grid === "dates") reason = "planning.new.reason.dates";
   else if (grid === "range") reason = "planning.new.reason.range";
   else if (grid === "empty") reason = "planning.new.reason.empty";
-  else if (grid === "span") reason = "planning.new.reason.span";
   else if (chars(title) > TITLE_MAX) reason = "planning.new.reason.title";
   else if (chars(note) > NOTE_MAX) reason = "new.reason.note";
 
@@ -210,60 +216,92 @@ function Form({ reference, now, onCreated }: FormProps) {
           </div>
         )}
 
+        <div>
+          <label htmlFor={`${ids}-instance`} className={labelClass}>
+            {t("planning.new.instance")}
+          </label>
+          <select
+            id={`${ids}-instance`}
+            value={instance}
+            onChange={(e) => {
+              setInstance(e.target.value);
+              clearField("instance");
+            }}
+            className={controlClass}
+            {...invalid("instance")}
+          >
+            <option value="">{t("planning.new.noInstance")}</option>
+            {instances.map((i) => (
+              <option key={i.id} value={i.id}>
+                {labelOf(i.label, lang)}
+              </option>
+            ))}
+          </select>
+          {errorLine("instance")}
+        </div>
+
+        <div>
+          <label htmlFor={`${ids}-duration`} className={labelClass}>
+            {t("planning.new.duration")}
+          </label>
+          <select
+            id={`${ids}-duration`}
+            value={duration}
+            onChange={(e) => setChosenDuration(Number(e.target.value))}
+            className={controlClass}
+          >
+            {DURATIONS.map((m) => (
+              <option key={m} value={m}>
+                {durationText(m)}
+              </option>
+            ))}
+          </select>
+          {errorLine("sessionMinutes")}
+        </div>
+
         <fieldset>
-          <legend className={labelClass}>{t("planning.new.hours")}</legend>
+          <legend className={labelClass}>{t("planning.new.sessions")}</legend>
           <p className="text-meta text-ink-secondary">{t("new.timezone", { zone: timeZoneLabel(lang) })}</p>
-          <p className="mt-1 text-meta text-ink-secondary">{t("planning.new.hoursHint")}</p>
+          <p className="mt-1 text-meta text-ink-secondary">{t("planning.new.sessionsHint", { duration: durationText(duration) })}</p>
           <ul className="mt-2 flex flex-col gap-2">
             {days.map((date, d) => {
               const key = keys[d];
-              const daySlots = slots[d];
+              const dayStarts = starts[d];
               const day = dayLabel.format(date);
-              const change = (n: number, patch: Partial<Slot>) =>
-                setSlots(
-                  key,
-                  daySlots.map((s, k) => (k === n ? { ...s, ...patch } : s)),
-                );
               return (
                 <li key={key} data-testid="planning-day" className="rounded-md border border-border p-2">
                   <div className="flex min-h-tap items-center justify-between gap-2">
                     <span className="text-label first-letter:uppercase">{day}</span>
-                    {daySlots.length === 0 && <span className="text-meta text-ink-secondary">{t("planning.new.dayClosed")}</span>}
+                    {dayStarts.length === 0 && <span className="text-meta text-ink-secondary">{t("planning.new.dayClosed")}</span>}
                   </div>
-                  {daySlots.map((s, n) => {
+                  {dayStarts.map((m, n) => {
                     const label = { n: n + 1, day };
                     return (
                       <div key={n} className="mt-2 flex items-center gap-2">
                         <select
-                          aria-label={t("planning.new.slotFrom", label)}
-                          value={s.from}
-                          onChange={(e) => change(n, { from: Number(e.target.value) })}
+                          aria-label={t("planning.new.sessionStart", label)}
+                          value={m}
+                          onChange={(e) =>
+                            setStarts(
+                              key,
+                              dayStarts.map((x, k) => (k === n ? Number(e.target.value) : x)),
+                            )
+                          }
                           className={`${controlClass.replace("mt-1 ", "")} flex-1`}
                         >
-                          {TIMES.map((m) => (
-                            <option key={m} value={m}>
-                              {timeText(m)}
+                          {TIMES.map((x) => (
+                            <option key={x} value={x}>
+                              {timeText(x)}
                             </option>
                           ))}
                         </select>
-                        <span aria-hidden="true">→</span>
-                        <select
-                          aria-label={t("planning.new.slotTo", label)}
-                          value={s.to}
-                          onChange={(e) => change(n, { to: Number(e.target.value) })}
-                          className={`${controlClass.replace("mt-1 ", "")} flex-1`}
-                        >
-                          {TIMES.map((m) => (
-                            <option key={m} value={m}>
-                              {timeText(m)}
-                              {m <= s.from ? ` (${t("planning.new.nextDay")})` : ""}
-                            </option>
-                          ))}
-                        </select>
+                        <span className="shrink-0 text-meta text-ink-secondary">
+                          {t("planning.new.sessionEnd", { end: timeText((m + duration) % 1440) })}
+                        </span>
                         <button
                           type="button"
-                          aria-label={t("planning.new.slotRemove", label)}
-                          onClick={() => setSlots(key, daySlots.filter((_, k) => k !== n))}
+                          aria-label={t("planning.new.sessionRemove", label)}
+                          onClick={() => setStarts(key, dayStarts.filter((_, k) => k !== n))}
                           className="min-h-tap min-w-tap shrink-0 rounded-md border border-border text-label text-ink-secondary"
                         >
                           ✕
@@ -275,18 +313,18 @@ function Form({ reference, now, onCreated }: FormProps) {
                     <button
                       type="button"
                       onClick={() => {
-                        const last = daySlots[daySlots.length - 1];
-                        const from = last ? slotEnd(last) % 1440 : DEFAULT_SLOTS[0].from;
-                        setSlots(key, [...daySlots, last ? { from, to: (from + 60) % 1440 } : DEFAULT_SLOTS[0]]);
+                        const last = dayStarts[dayStarts.length - 1];
+                        const next = last === undefined ? DEFAULT_STARTS[0] : (last + duration) % 1440;
+                        setStarts(key, [...dayStarts, next]);
                       }}
                       className="min-h-tap rounded-md border border-border px-2 text-label text-ink-primary"
                     >
-                      {t("planning.new.slotAdd")}
+                      {t("planning.new.sessionAdd")}
                     </button>
                     {days.length > 1 && (
                       <button
                         type="button"
-                        onClick={() => copyToAll(daySlots)}
+                        onClick={() => copyToAll(dayStarts)}
                         className="min-h-tap rounded-md border border-border px-2 text-label text-ink-primary"
                       >
                         {t("planning.new.copyAll")}
@@ -302,29 +340,6 @@ function Form({ reference, now, onCreated }: FormProps) {
         <details className="rounded-md border border-border px-3">
           <summary className="flex min-h-tap cursor-pointer items-center text-label">{t("planning.new.options")}</summary>
           <div className="flex flex-col gap-4 pb-4">
-            <div>
-              <label htmlFor={`${ids}-instance`} className={labelClass}>
-                {t("new.instance")}
-              </label>
-              <select
-                id={`${ids}-instance`}
-                value={instance}
-                onChange={(e) => {
-                  setInstance(e.target.value);
-                  clearField("instance");
-                }}
-                className={controlClass}
-                {...invalid("instance")}
-              >
-                <option value="">{t("planning.new.noInstance")}</option>
-                {instances.map((i) => (
-                  <option key={i.id} value={i.id}>
-                    {labelOf(i.label, lang)}
-                  </option>
-                ))}
-              </select>
-              {errorLine("instance")}
-            </div>
             <NoteField id={`${ids}-note`} value={note} onChange={setNote} errors={errors} />
             <DiscordField id={`${ids}-discord`} value={discordUrl} onChange={setDiscordUrl} errors={errors} />
           </div>

@@ -70,6 +70,8 @@ pub struct CreatePlanning {
     pub slot_count: i64,
     #[serde(default)]
     pub open_cells: Option<Vec<i64>>,
+    #[serde(default)]
+    pub session_minutes: Option<i64>,
 }
 
 impl From<CreatePlanning> for NewPlanning {
@@ -81,6 +83,7 @@ impl From<CreatePlanning> for NewPlanning {
             day_count: c.day_count,
             slot_count: c.slot_count,
             open_cells: c.open_cells,
+            session_minutes: c.session_minutes,
         }
     }
 }
@@ -150,6 +153,9 @@ pub struct PlanningDto {
     /// Cases ouvertes ; absent = toutes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub open_cells: Option<Vec<u16>>,
+    /// Planning à séances : durée d'une séance, les cases ouvertes en sont les débuts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_minutes: Option<u32>,
     pub entries: Vec<EntryDto>,
 }
 
@@ -168,6 +174,7 @@ impl From<PlanningView> for PlanningDto {
             slot_count: p.slot_count,
             slot_minutes: p.slot_minutes,
             open_cells: p.open_cells,
+            session_minutes: p.session_minutes,
             entries: v
                 .entries
                 .into_iter()

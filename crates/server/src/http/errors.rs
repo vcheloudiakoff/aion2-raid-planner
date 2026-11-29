@@ -179,9 +179,9 @@ impl From<PlanningError> for Code {
             PlanningError::NoteInvalid => Code::EventNoteInvalid,
             PlanningError::DiscordUrlInvalid => Code::EventDiscordUrlInvalid,
             PlanningError::ReferenceUnknown => Code::ReferenceUnknown,
-            PlanningError::GridInvalid | PlanningError::OpenCellsInvalid => {
-                Code::PlanningGridInvalid
-            }
+            PlanningError::GridInvalid
+            | PlanningError::OpenCellsInvalid
+            | PlanningError::SessionMinutesInvalid => Code::PlanningGridInvalid,
             PlanningError::PseudoInvalid => Code::CandidaturePseudoInvalid,
             PlanningError::CellsInvalid => Code::PlanningCellsInvalid,
         }

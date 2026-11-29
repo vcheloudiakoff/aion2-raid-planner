@@ -12,6 +12,10 @@
 //! Chaque jour peut avoir ses propres créneaux (19 h un jour, 20 h le lendemain, deux plages le
 //! samedi…) : la grille couvre alors l'union des plages, et `open_cells` liste les cases ouvertes.
 //! Absent, toutes les cases le sont. Un joueur ne coche que des cases ouvertes.
+//!
+//! Un planning à séances (`session_minutes`) ne demande plus des dispos libres : chaque case ouverte
+//! est l'heure de début d'une séance de `session_minutes` (rendez-vous à 19 h 30 pour 2 h de Ludra),
+//! et un joueur coche les séances qu'il peut faire.
 
 use std::collections::BTreeSet;
 
@@ -29,6 +33,8 @@ pub const SLOT_MINUTES: u32 = 15;
 pub const SLOT_COUNT_MAX: u32 = 24 * 60 / SLOT_MINUTES;
 /// Titre : au plus 60 caractères.
 pub const TITLE_MAX_CHARS: usize = 60;
+/// Durée d'une séance : d'un quart d'heure à 12 h, au quart d'heure.
+pub const SESSION_MINUTES_MAX: u32 = 12 * 60;
 /// Inscriptions au plus par planning.
 pub const ENTRIES_MAX: usize = 200;
 
@@ -50,6 +56,8 @@ pub enum PlanningError {
     CellsInvalid,
     #[error("open cells are empty or outside the grid")]
     OpenCellsInvalid,
+    #[error("session length is not a quarter hour between 15 min and 12 h")]
+    SessionMinutesInvalid,
 }
 
 /// Chemin camelCase du champ fautif et son erreur.
@@ -74,6 +82,8 @@ pub struct NewPlanning {
     pub slot_count: i64,
     /// Cases ouvertes ; `None` = toutes.
     pub open_cells: Option<Vec<i64>>,
+    /// Planning à séances : durée d'une séance ; les cases ouvertes en sont les débuts.
+    pub session_minutes: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,6 +103,7 @@ pub struct ValidPlanning {
     pub slot_count: u32,
     /// Cases ouvertes, triées sans doublon ; `None` = toutes.
     pub open_cells: Option<Vec<u16>>,
+    pub session_minutes: Option<u32>,
 }
 
 /// Titre : au plus 60 caractères, sans caractère de contrôle ni URL. Vide admis (l'interface affiche
@@ -177,6 +188,21 @@ pub fn validate_new_planning(
             _ => errors.push(("openCells".into(), PlanningError::OpenCellsInvalid)),
         }
     }
+    let session_minutes = match input.session_minutes {
+        None => None,
+        Some(m) => {
+            let valid = u32::try_from(m)
+                .ok()
+                .filter(|m| (15..=SESSION_MINUTES_MAX).contains(m) && m % 15 == 0);
+            if valid.is_none() {
+                errors.push((
+                    "sessionMinutes".into(),
+                    PlanningError::SessionMinutesInvalid,
+                ));
+            }
+            valid
+        }
+    };
     if !errors.is_empty() {
         return Err(errors);
     }
@@ -192,6 +218,7 @@ pub fn validate_new_planning(
         day_count,
         slot_count,
         open_cells,
+        session_minutes,
     })
 }
 
@@ -363,6 +390,7 @@ mod tests {
             day_count: 7,
             slot_count,
             open_cells: None,
+            session_minutes: None,
         }
     }
 
@@ -413,6 +441,24 @@ mod tests {
         assert!(validate_entry(&r, 7, 4, Some(&open), entry(vec![5, 1])).is_ok());
         let closed = validate_entry(&r, 7, 4, Some(&open), entry(vec![2])).unwrap_err();
         assert_eq!(closed[0].1, PlanningError::CellsInvalid);
+    }
+
+    #[test]
+    fn session_minutes_rules() {
+        let r = reference();
+        let mut p = planning(4, "2026-11-28T17:00:00Z");
+        p.session_minutes = Some(120);
+        assert_eq!(
+            validate_new_planning(&r, p.clone())
+                .unwrap()
+                .session_minutes,
+            Some(120)
+        );
+        for bad in [0, 10, 125, 735, -15] {
+            p.session_minutes = Some(bad);
+            let errs = validate_new_planning(&r, p.clone()).unwrap_err();
+            assert_eq!(errs[0].1, PlanningError::SessionMinutesInvalid, "{bad}");
+        }
     }
 
     #[test]

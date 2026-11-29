@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Planning } from "../api/plannings";
-import { addRange, bestWindows, durationText, cellStart, copyDay, counts, gridOf, mondayOf, rangesOf, toCsv, visibleRows } from "./planningGrid";
+import { addRange, bestWindows, cellStart, copyDay, counts, durationText, mondayOf, rangesOf, sessionGridOf, sessionsOf, toCsv, visibleRows } from "./planningGrid";
 
 function planning(entries: Planning["entries"], patch: Partial<Planning> = {}): Planning {
   return {
@@ -83,47 +83,50 @@ describe("cases ouvertes", () => {
   });
 });
 
+describe("séances", () => {
+  it("lit chaque case ouverte comme le début d'une séance", () => {
+    // 2 jours × 4 rangs de 30 min, séances de 2 h à 17:00 le samedi et 18:00 le dimanche.
+    const p = planning([entry("a", [6])], { openCells: [0, 6], sessionMinutes: 120 });
+    const s = sessionsOf(p);
+    expect(s.map((x) => [x.cell, x.day, x.range.from, x.range.to])).toEqual([
+      [0, 0, 0, 4],
+      [6, 1, 2, 6],
+    ]);
+    const csv = toCsv(p, "fr", { pseudo: "P", server: "S", class: "C", comment: "N", day: "J", start: "D", end: "F" });
+    // 18:00 UTC + 2 h, relu en heure locale : seule la durée est vérifiée ici.
+    const [, , , , , start, end] = csv.trim().split("\r\n")[1].split(",");
+    const minutes = (v: string) => Number(v.slice(0, 2)) * 60 + Number(v.slice(3));
+    expect((minutes(end) - minutes(start) + 1440) % 1440).toBe(120);
+  });
+});
+
 describe("création", () => {
   const h = (n: number) => n * 60;
   const dated = { recurring: false, fromDate: "2026-11-28", toDate: "2026-12-05" };
 
   it("borne la période datée", () => {
-    const evening = [{ from: h(18), to: h(2) }];
-    const g = gridOf(dated, Array(8).fill(evening));
-    expect(g).toMatchObject({ dayCount: 8, slotCount: 32 });
-    expect(g).not.toHaveProperty("openCells");
-    if (typeof g !== "string") expect(new Date(g.gridStart).getHours()).toBe(18);
-    expect(gridOf({ ...dated, toDate: "2026-11-27" }, [evening])).toBe("range");
-    expect(gridOf({ ...dated, toDate: "2026-12-12" }, [evening])).toBe("range");
-    expect(gridOf({ ...dated, fromDate: "" }, [evening])).toBe("dates");
-    expect(gridOf(dated, [])).toBe("empty");
+    expect(sessionGridOf({ ...dated, toDate: "2026-11-27" }, [[h(20)]], 120)).toBe("range");
+    expect(sessionGridOf({ ...dated, toDate: "2026-12-12" }, [[h(20)]], 120)).toBe("range");
+    expect(sessionGridOf({ ...dated, fromDate: "" }, [[h(20)]], 120)).toBe("dates");
+    expect(sessionGridOf(dated, [], 120)).toBe("empty");
   });
 
-  it("couvre l'union des créneaux de chaque jour et ferme le reste", () => {
+  it("ouvre une case par heure de début, de la première à la dernière", () => {
     const one = { ...dated, toDate: "2026-11-29" };
-    // Samedi 19:00 → 21:00 et 22:00 → 23:00 ; dimanche 20:30 → 21:30.
-    const g = gridOf(one, [
-      [
-        { from: h(19), to: h(21) },
-        { from: h(22), to: h(23) },
-      ],
-      [{ from: h(20) + 30, to: h(21) + 30 }],
-    ]);
+    // Samedi 19:30 et 21:30, dimanche 16:00.
+    const g = sessionGridOf(one, [[h(19) + 30, h(21) + 30], [h(16)]], 120);
     if (typeof g === "string") throw new Error(g);
-    expect(g.slotCount).toBe(16);
-    expect(new Date(g.gridStart).getHours()).toBe(19);
-    expect(g.openCells).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 12, 13, 14, 15, 22, 23, 24, 25]);
-    // Un jour fermé, un créneau qui passe minuit.
-    const night = gridOf(one, [[], [{ from: h(23), to: h(1) }]]);
-    expect(night).toMatchObject({ slotCount: 8, openCells: [8, 9, 10, 11, 12, 13, 14, 15] });
-    // Plus de 24 h entre le premier début et la dernière fin.
-    expect(gridOf(one, [[{ from: h(8), to: h(10) }], [{ from: h(20), to: h(9) }]])).toBe("span");
+    expect(g.sessionMinutes).toBe(120);
+    expect(new Date(g.gridStart).getHours()).toBe(16);
+    expect(g.slotCount).toBe(23);
+    expect(g.openCells).toEqual([14, 22, 23]);
   });
 
   it("part du lundi pour une semaine type", () => {
     const saturday = new Date(2026, 10, 28, 15);
     expect(mondayOf(saturday).getDate()).toBe(23);
-    const g = gridOf({ recurring: true, fromDate: "", toDate: "" }, Array(7).fill([{ from: h(20), to: h(23) }]), saturday);
-    expect(g).toMatchObject({ dayCount: 7, slotCount: 12 });
+    const g = sessionGridOf({ recurring: true, fromDate: "", toDate: "" }, Array(7).fill([h(20)]), 120, saturday);
+    expect(g).toMatchObject({ dayCount: 7, slotCount: 1 });
+    expect(g).not.toHaveProperty("openCells");
   });
 });

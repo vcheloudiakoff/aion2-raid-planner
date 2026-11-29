@@ -281,3 +281,38 @@ async fn open_cells() {
         assert_eq!(p["fields"]["openCells"], "planning.grid_invalid");
     }
 }
+
+#[tokio::test]
+async fn sessions() {
+    let state = memory_state("plannings_sessions").await;
+    let router = fixture_router(state.clone());
+
+    // Deux séances de 2 h : jour 0 à la case 0, jour 1 à la case 6.
+    let grid = json!({"dayCount": 2, "slotCount": 8, "openCells": [0, 14], "sessionMinutes": 120});
+    let (status, created) = create(&router, &state, grid).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let id = created["planningId"].as_str().unwrap().to_owned();
+    let (_, text) = send(&router, Method::GET, &format!("/api/plannings/{id}")).await;
+    let public: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(public["sessionMinutes"], 120);
+    let (status, _) = add(
+        &router,
+        &state,
+        &id,
+        json!({"pseudo": "Kael", "cells": [14]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, _) = add(
+        &router,
+        &state,
+        &id,
+        json!({"pseudo": "Mira", "cells": [1]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (status, p) = create(&router, &state, json!({"sessionMinutes": 125})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(p["fields"]["sessionMinutes"], "planning.grid_invalid");
+}
