@@ -123,6 +123,10 @@ pub fn router_with<A: RustEmbed + Send + Sync + 'static>(state: AppState) -> Rou
             post(plannings::post_organizer_settings),
         )
         .route(
+            "/planning-organizer/grid",
+            post(plannings::post_organizer_grid),
+        )
+        .route(
             "/planning-organizer/entry-removal",
             post(plannings::post_organizer_entry_removal),
         )

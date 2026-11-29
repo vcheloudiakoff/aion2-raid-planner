@@ -94,6 +94,30 @@ pub struct NewPlanning {
     pub start_cells: Option<Vec<i64>>,
 }
 
+/// Grille seule : à la création, ou quand l'organisateur change dates, durée et heures de début.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewGrid {
+    pub recurring: bool,
+    pub grid_start: Timestamp,
+    pub day_count: i64,
+    pub slot_count: i64,
+    pub open_cells: Option<Vec<i64>>,
+    pub session_minutes: Option<i64>,
+    pub start_cells: Option<Vec<i64>>,
+}
+
+/// Grille validée ; ses cases font [`SLOT_MINUTES`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidGrid {
+    pub recurring: bool,
+    pub grid_start: Timestamp,
+    pub day_count: u32,
+    pub slot_count: u32,
+    pub open_cells: Option<Vec<u16>>,
+    pub session_minutes: Option<u32>,
+    pub start_cells: Option<Vec<u16>>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidDetails {
     pub title: String,
@@ -157,15 +181,47 @@ pub fn validate_details(
     }
 }
 
-/// Création : réglages, puis grille. `grid_start` tombe sur un quart d'heure pile (tous les fuseaux
-/// usuels le sont) ; `slot_count` entre 1 et 96 ; `day_count` vaut 7 pour un planning récurrent, 1 à
-/// 14 pour un planning daté.
+/// Création : réglages, puis grille ([`validate_grid`]).
 pub fn validate_new_planning(
     reference: &ReferenceSet,
     input: NewPlanning,
 ) -> Result<ValidPlanning, PlanningErrors> {
     let mut errors = Vec::new();
     let details = validate_details(reference, input.details, &mut errors);
+    let grid = validate_grid(NewGrid {
+        recurring: input.recurring,
+        grid_start: input.grid_start,
+        day_count: input.day_count,
+        slot_count: input.slot_count,
+        open_cells: input.open_cells,
+        session_minutes: input.session_minutes,
+        start_cells: input.start_cells,
+    });
+    let grid = match grid {
+        Ok(g) if errors.is_empty() => g,
+        Ok(_) => return Err(errors),
+        Err(more) => {
+            errors.extend(more);
+            return Err(errors);
+        }
+    };
+    Ok(ValidPlanning {
+        details,
+        recurring: grid.recurring,
+        grid_start: grid.grid_start,
+        day_count: grid.day_count,
+        slot_count: grid.slot_count,
+        open_cells: grid.open_cells,
+        session_minutes: grid.session_minutes,
+        start_cells: grid.start_cells,
+    })
+}
+
+/// Grille : `grid_start` tombe sur un quart d'heure pile (tous les fuseaux usuels le sont) ;
+/// `slot_count` entre 1 et 96 ; `day_count` vaut 7 pour un planning récurrent, 1 à 14 pour un
+/// planning daté ; cases ouvertes, durée de séance et heures de début cohérentes.
+pub fn validate_grid(input: NewGrid) -> Result<ValidGrid, PlanningErrors> {
+    let mut errors = Vec::new();
     if input.grid_start.unix_seconds().rem_euclid(15 * 60) != 0 {
         errors.push(("gridStart".into(), PlanningError::GridInvalid));
     }
@@ -232,8 +288,7 @@ pub fn validate_new_planning(
     let slot_count = slot_count.unwrap_or(1);
     let open_cells =
         open_cells.filter(|o: &Vec<u16>| o.len() < cell_count(day_count, slot_count) as usize);
-    Ok(ValidPlanning {
-        details,
+    Ok(ValidGrid {
         recurring: input.recurring,
         grid_start: input.grid_start,
         day_count,
@@ -242,6 +297,62 @@ pub fn validate_new_planning(
         session_minutes,
         start_cells,
     })
+}
+
+/// Forme d'une grille déjà en base, pour recaler ses cases sur une autre.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GridShape {
+    pub grid_start: Timestamp,
+    pub day_count: u32,
+    pub slot_count: u32,
+    pub slot_minutes: u32,
+}
+
+/// Recale des cases cochées sur une nouvelle grille, par l'heure réelle qu'elles couvrent : une case
+/// garde les cases de la nouvelle grille qui tombent dans son intervalle, si elles y sont ouvertes.
+/// Le reste (jour retiré, heure hors fenêtre) est perdu : ces dispos ne servent plus.
+pub fn remap_cells(old: GridShape, new: &ValidGrid, cells: &[u16]) -> Vec<u16> {
+    let new_slot = i64::from(SLOT_MINUTES) * 60;
+    let start = new.grid_start.unix_seconds();
+    let max = cell_count(new.day_count, new.slot_count);
+    let mut out = BTreeSet::new();
+    for &c in cells {
+        let c = u32::from(c);
+        if c >= cell_count(old.day_count, old.slot_count) {
+            continue;
+        }
+        let (d, r) = (c / old.slot_count, c % old.slot_count);
+        let t0 = old.grid_start.unix_seconds()
+            + i64::from(d) * 86_400
+            + i64::from(r) * i64::from(old.slot_minutes) * 60;
+        let t1 = t0 + i64::from(old.slot_minutes) * 60;
+        let mut t = t0;
+        while t < t1 {
+            let offset = t - start;
+            t += new_slot;
+            if offset < 0 {
+                continue;
+            }
+            let (day, rest) = (offset / 86_400, offset % 86_400);
+            if rest % new_slot != 0 || day >= i64::from(new.day_count) {
+                continue;
+            }
+            let row = rest / new_slot;
+            if row >= i64::from(new.slot_count) {
+                continue;
+            }
+            // Borné par `max` ≤ 1344.
+            let cell = (day * i64::from(new.slot_count) + row) as u32;
+            let open = new
+                .open_cells
+                .as_ref()
+                .is_none_or(|o| o.binary_search(&(cell as u16)).is_ok());
+            if cell < max && open {
+                out.insert(cell as u16);
+            }
+        }
+    }
+    out.into_iter().collect()
 }
 
 /// Heures de début d'un planning de raid : au moins une, et chacune suivie, le même jour, de
@@ -537,6 +648,29 @@ mod tests {
         p.open_cells = None;
         p.session_minutes = None;
         assert!(validate_new_planning(&r, p).is_err());
+    }
+
+    #[test]
+    fn remap_follows_real_time() {
+        // Ancienne grille : 1 jour de 4 cases de 30 min à 17:00. Nouvelle : 2 jours de 8 cases de
+        // 15 min à 17:30, le jour 0 fermé après 18:00.
+        let old = GridShape {
+            grid_start: ts("2026-11-28T17:00:00Z"),
+            day_count: 1,
+            slot_count: 4,
+            slot_minutes: 30,
+        };
+        let new = ValidGrid {
+            recurring: false,
+            grid_start: ts("2026-11-28T17:30:00Z"),
+            day_count: 2,
+            slot_count: 8,
+            open_cells: Some((0..2).chain(8..16).collect()),
+            session_minutes: Some(30),
+            start_cells: Some(vec![0]),
+        };
+        // 17:00 hors grille ; 17:30 → 0 et 1 ; 18:00 fermé ; 18:30 fermé.
+        assert_eq!(remap_cells(old, &new, &[0, 1, 2, 3]), [0, 1]);
     }
 
     #[test]

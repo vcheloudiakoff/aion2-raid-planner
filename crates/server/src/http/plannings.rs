@@ -7,7 +7,8 @@
 //! - `GET /api/planning-entry`, `POST /api/planning-entry`, `POST /api/planning-entry/removal` :
 //!   sous le lien personnel ([`EntryLink`]) ;
 //! - `GET /api/planning-organizer`, `POST /api/planning-organizer/settings`,
-//!   `.../entry-removal`, `.../deletion` : sous le lien organisateur ([`PlanningOrganizerLink`]).
+//!   `.../grid`, `.../entry-removal`, `.../deletion` : sous le lien organisateur
+//!   ([`PlanningOrganizerLink`]).
 //!
 //! Le secret ne passe que dans `X-Link-Secret` (AD-3) : en-tête absent = 401 `auth.missing`, mal
 //! formé ou inconnu = 404 `auth.not_found`. Ni la valeur ni son hash ne sont journalisés.
@@ -21,7 +22,7 @@ use axum::http::StatusCode;
 use axum::http::request::Parts;
 use axum::response::{IntoResponse, Response};
 use domain::Timestamp;
-use domain::planning::{NewDetails, NewEntry, NewPlanning};
+use domain::planning::{NewDetails, NewEntry, NewGrid, NewPlanning};
 use serde::{Deserialize, Serialize};
 
 use crate::app::AppState;
@@ -87,6 +88,36 @@ impl From<CreatePlanning> for NewPlanning {
             open_cells: c.open_cells,
             session_minutes: c.session_minutes,
             start_cells: c.start_cells,
+        }
+    }
+}
+
+/// Nouvelle grille d'un planning existant ; le type (daté ou semaine type) ne change pas.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GridInput {
+    pub grid_start: Timestamp,
+    pub day_count: i64,
+    pub slot_count: i64,
+    #[serde(default)]
+    pub open_cells: Option<Vec<i64>>,
+    #[serde(default)]
+    pub session_minutes: Option<i64>,
+    #[serde(default)]
+    pub start_cells: Option<Vec<i64>>,
+}
+
+impl From<GridInput> for NewGrid {
+    fn from(g: GridInput) -> Self {
+        Self {
+            // Remplacé par celui du planning en base.
+            recurring: false,
+            grid_start: g.grid_start,
+            day_count: g.day_count,
+            slot_count: g.slot_count,
+            open_cells: g.open_cells,
+            session_minutes: g.session_minutes,
+            start_cells: g.start_cells,
         }
     }
 }
@@ -411,6 +442,14 @@ pub async fn post_organizer_settings(
     FormJson(body): FormJson<PlanningDetailsInput>,
 ) -> Response {
     respond(app::update_details(&state, &link.planning_id, body.into()).await)
+}
+
+pub async fn post_organizer_grid(
+    State(state): State<AppState>,
+    link: PlanningOrganizerLink,
+    FormJson(body): FormJson<GridInput>,
+) -> Response {
+    respond(app::update_grid(&state, &link.planning_id, body.into()).await)
 }
 
 pub async fn post_organizer_entry_removal(

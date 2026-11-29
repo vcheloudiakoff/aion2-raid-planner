@@ -348,3 +348,57 @@ async fn raid_start_window() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(p["fields"]["startCells"], "planning.grid_invalid");
 }
+
+#[tokio::test]
+async fn organizer_changes_the_grid() {
+    let state = memory_state("plannings_grid_change").await;
+    let router = fixture_router(state.clone());
+
+    // 1 jour, 16:00 → 23:00, raid de 2 h, début 16:00 à 21:00.
+    let starts: Vec<u16> = (0..=20).collect();
+    let grid = json!({
+        "gridStart": "2026-11-28T15:00:00Z", "dayCount": 1, "slotCount": 28,
+        "sessionMinutes": 120, "startCells": starts,
+    });
+    let (_, created) = create(&router, &state, grid).await;
+    let id = created["planningId"].as_str().unwrap().to_owned();
+    let organizer = created["organizerSecret"].as_str().unwrap().to_owned();
+    // Dispo de 16:00 à 19:00 (cases 0 à 11).
+    let cells: Vec<u16> = (0..12).collect();
+    let (status, _) = add(
+        &router,
+        &state,
+        &id,
+        json!({"pseudo": "Kael", "cells": cells}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    // Nouvelle grille : début entre 17:00 et 20:00, donc dispos de 17:00 à 22:00 (20 cases).
+    let next = json!({
+        "gridStart": "2026-11-28T16:00:00Z", "dayCount": 1, "slotCount": 20,
+        "sessionMinutes": 120, "startCells": (0..=12).collect::<Vec<u16>>(),
+    });
+    let (status, p) = post_with(&router, "/api/planning-organizer/grid", next, &organizer).await;
+    assert_eq!(status, StatusCode::OK, "{p}");
+    assert_eq!(p["slotCount"], 20);
+    // 16:00-17:00 tombe hors de la grille ; 17:00-19:00 reste (cases 0 à 7).
+    assert_eq!(
+        p["entries"][0]["cells"],
+        json!((0..8).collect::<Vec<u16>>())
+    );
+
+    let bad = json!({"gridStart": "2026-11-28T16:00:00Z", "dayCount": 1, "slotCount": 20,
+        "sessionMinutes": 120, "startCells": [19]});
+    let (status, p) = post_with(&router, "/api/planning-organizer/grid", bad, &organizer).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(p["fields"]["startCells"], "planning.grid_invalid");
+    let (status, _) = post_with(
+        &router,
+        "/api/planning-organizer/grid",
+        json!({}),
+        "x".repeat(43).as_str(),
+    )
+    .await;
+    assert_ne!(status, StatusCode::OK);
+}

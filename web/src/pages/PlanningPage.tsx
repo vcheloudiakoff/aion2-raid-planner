@@ -40,6 +40,7 @@ import { DiscordField, NoteField, controlClass, labelClass } from "../components
 import { PlanningGrid } from "../components/PlanningGrid";
 import { MyRanges, RangeAdder } from "../components/PlanningRanges";
 import { SessionOverview, SessionPicker } from "../components/PlanningSessions";
+import { RaidScheduleEditor } from "../components/RaidSchedule";
 import { t, useLang } from "../i18n";
 import { NOTE_MAX, chars, errorText, useFieldErrors } from "../lib/form";
 import { instanceLabel } from "../lib/labels";
@@ -963,6 +964,8 @@ function OrganizerTools({ planning: p, reference, secret, onChanged, onDeleted }
           <CopyChip value={`${origin}/po/${secret}`} label={t("planning.links.organizer")} />
         </div>
       </div>
+
+      {p.startCells && <RaidScheduleEditor planning={p} secret={secret} onChanged={onChanged} />}
 
       <form noValidate onSubmit={save} className="mt-6 flex flex-col gap-4">
         <h3 className="text-label">{t("planning.settings")}</h3>

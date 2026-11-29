@@ -17,16 +17,10 @@ import { CopyChip } from "../components/CopyChip";
 import { DiscordField, NoteField, controlClass, labelClass } from "../components/EventFields";
 import { t, useLang, type MessageKey } from "../i18n";
 import { NOTE_MAX, chars, errorText, useFieldErrors } from "../lib/form";
-import { DAY_COUNT_MAX, SLOT_MINUTES, daysOf, durationText, localDateInput, raidGridOf, windowEnd, type StartWindow } from "../lib/planningGrid";
-import { timeZoneLabel } from "../lib/time";
+import { RaidScheduleFields, newSchedule, scheduleState } from "../components/RaidSchedule";
+import { DAY_COUNT_MAX } from "../lib/planningGrid";
 
 export const TITLE_MAX = 60;
-const TIMES = Array.from({ length: 1440 / SLOT_MINUTES }, (_, i) => i * SLOT_MINUTES);
-const timeText = (m: number) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
-const DEFAULT_WINDOW: StartWindow = { from: 19 * 60, to: 21 * 60 };
-/** Durées proposées pour un raid : de 30 min à 6 h, au quart d'heure. */
-const DURATIONS = Array.from({ length: 23 }, (_, i) => 30 + i * 15);
-const DEFAULT_DURATION = 120;
 
 interface Props {
   reference: ReferenceSet | null;
@@ -63,20 +57,8 @@ function Form({ reference, now, onCreated }: FormProps) {
   const ids = useId();
   const [today] = useState(() => now());
   const [title, setTitle] = useState("");
-  const [recurring, setRecurring] = useState(false);
-  const [fromDate, setFromDate] = useState(() => localDateInput(today));
-  const [toDate, setToDate] = useState(() => {
-    const d = new Date(today);
-    d.setDate(d.getDate() + 7);
-    return localDateInput(d);
-  });
-  // Fenêtre de début par jour, rangée par date (planning daté) ou par jour de semaine : changer les
-  // dates garde ce qui a été saisi pour les jours restants. Un jour jamais touché a la fenêtre par
-  // défaut ; null = pas de raid ce jour-là.
-  const [windowsByDay, setWindowsByDay] = useState<Record<string, StartWindow | null>>({});
+  const [schedule, setSchedule] = useState(() => newSchedule(today));
   const [instance, setInstance] = useState("");
-  // Durée choisie à la main ; sinon celle de l'instance, sinon 2 h.
-  const [chosenDuration, setChosenDuration] = useState<number | null>(null);
   const [note, setNote] = useState("");
   const [discordUrl, setDiscordUrl] = useState("");
   const [website, setWebsite] = useState("");
@@ -86,25 +68,11 @@ function Form({ reference, now, onCreated }: FormProps) {
   const { setFields, errorLine, invalid, clearField } = errors;
   const instances = reference?.instances.filter((i) => i.enabled) ?? [];
 
-  const choice = { recurring, fromDate, toDate };
-  const daysOrReason = daysOf(choice, today);
-  const days = typeof daysOrReason === "string" ? [] : daysOrReason;
-  const keys = days.map((d, i) => (recurring ? `w${i}` : localDateInput(d)));
-  const windows = keys.map((k) => (k in windowsByDay ? windowsByDay[k] : DEFAULT_WINDOW));
-  const setWindow = (key: string, next: StartWindow | null) => setWindowsByDay((all) => ({ ...all, [key]: next }));
-  const copyToAll = (from: StartWindow | null) => setWindowsByDay((all) => ({ ...all, ...Object.fromEntries(keys.map((k) => [k, from])) }));
-  const dayLabel = new Intl.DateTimeFormat(lang, recurring ? { weekday: "long" } : { weekday: "long", day: "numeric", month: "long" });
-  const instanceDuration = instances.find((i) => i.id === instance)?.durationMin;
-  const duration = chosenDuration ?? (instanceDuration && DURATIONS.includes(instanceDuration) ? instanceDuration : DEFAULT_DURATION);
-
-  const grid = raidGridOf(choice, windows, duration, today);
-  let reason: MessageKey | null = null;
-  if (grid === "dates") reason = "planning.new.reason.dates";
-  else if (grid === "range") reason = "planning.new.reason.range";
-  else if (grid === "empty") reason = "planning.new.reason.empty";
-  else if (grid === "span") reason = "planning.new.reason.span";
-  else if (chars(title) > TITLE_MAX) reason = "planning.new.reason.title";
-  else if (chars(note) > NOTE_MAX) reason = "new.reason.note";
+  const plan = scheduleState(schedule, today, instances.find((i) => i.id === instance)?.durationMin);
+  const grid = plan.grid;
+  // La raison de la grille passe d'abord.
+  const reason: MessageKey | null =
+    plan.reason ?? (chars(title) > TITLE_MAX ? "planning.new.reason.title" : chars(note) > NOTE_MAX ? "new.reason.note" : null);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -117,7 +85,7 @@ function Form({ reference, now, onCreated }: FormProps) {
         {
           title: title.trim(),
           note,
-          recurring,
+          recurring: schedule.recurring,
           ...grid,
           ...(instance && { instance }),
           ...(discordUrl.trim() && { discordUrl: discordUrl.trim() }),
@@ -132,9 +100,6 @@ function Form({ reference, now, onCreated }: FormProps) {
       setSending(false);
     }
   }
-
-  const radio =
-    "flex min-h-tap items-center justify-center rounded-md border border-border px-2 text-center text-label text-ink-primary has-checked:border-2 has-checked:border-accent has-focus-visible:outline-2 has-focus-visible:outline-accent";
 
   return (
     <main className="mx-auto max-w-content px-3 py-6 min-[360px]:px-4">
@@ -161,65 +126,6 @@ function Form({ reference, now, onCreated }: FormProps) {
           {errorLine("title")}
         </div>
 
-        <fieldset>
-          <legend className={labelClass}>{t("planning.new.kind")}</legend>
-          <div className="mt-1 grid grid-cols-2 gap-2">
-            <label className={radio}>
-              <input
-                type="radio"
-                name={`${ids}-kind`}
-                checked={!recurring}
-                onChange={() => setRecurring(false)}
-                className="sr-only"
-              />
-              {t("planning.new.kind.dated")}
-            </label>
-            <label className={radio}>
-              <input
-                type="radio"
-                name={`${ids}-kind`}
-                checked={recurring}
-                onChange={() => setRecurring(true)}
-                className="sr-only"
-              />
-              {t("planning.new.kind.recurring")}
-            </label>
-          </div>
-          <p className="mt-2 text-meta text-ink-secondary">
-            {recurring ? t("planning.new.kind.recurringHint") : t("planning.new.kind.datedHint", { max: DAY_COUNT_MAX })}
-          </p>
-        </fieldset>
-
-        {!recurring && (
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label htmlFor={`${ids}-from`} className={labelClass}>
-                {t("planning.new.fromDate")}
-              </label>
-              <input
-                id={`${ids}-from`}
-                type="date"
-                value={fromDate}
-                onChange={(e) => setFromDate(e.target.value)}
-                className={controlClass}
-              />
-            </div>
-            <div>
-              <label htmlFor={`${ids}-to`} className={labelClass}>
-                {t("planning.new.toDate")}
-              </label>
-              <input
-                id={`${ids}-to`}
-                type="date"
-                value={toDate}
-                min={fromDate}
-                onChange={(e) => setToDate(e.target.value)}
-                className={controlClass}
-              />
-            </div>
-          </div>
-        )}
-
         <div>
           <label htmlFor={`${ids}-instance`} className={labelClass}>
             {t("planning.new.instance")}
@@ -244,106 +150,8 @@ function Form({ reference, now, onCreated }: FormProps) {
           {errorLine("instance")}
         </div>
 
-        <div>
-          <label htmlFor={`${ids}-duration`} className={labelClass}>
-            {t("planning.new.duration")}
-          </label>
-          <select
-            id={`${ids}-duration`}
-            value={duration}
-            onChange={(e) => setChosenDuration(Number(e.target.value))}
-            className={controlClass}
-          >
-            {DURATIONS.map((m) => (
-              <option key={m} value={m}>
-                {durationText(m)}
-              </option>
-            ))}
-          </select>
-          {errorLine("sessionMinutes")}
-        </div>
+        <RaidScheduleFields ids={ids} schedule={schedule} onChange={setSchedule} state={plan} errorLine={errorLine} />
 
-        <fieldset>
-          <legend className={labelClass}>{t("planning.new.starts")}</legend>
-          <p className="text-meta text-ink-secondary">{t("new.timezone", { zone: timeZoneLabel(lang) })}</p>
-          <p className="mt-1 text-meta text-ink-secondary">{t("planning.new.startsHint", { duration: durationText(duration) })}</p>
-          <ul className="mt-2 flex flex-col gap-2">
-            {days.map((date, d) => {
-              const key = keys[d];
-              const w = windows[d];
-              const day = dayLabel.format(date);
-              const timeSelect = (value: number, aria: string, onPick: (m: number) => void) => (
-                <select
-                  aria-label={aria}
-                  value={value}
-                  onChange={(e) => onPick(Number(e.target.value))}
-                  className={`${controlClass.replace("mt-1 ", "")} flex-1`}
-                >
-                  {TIMES.map((x) => (
-                    <option key={x} value={x}>
-                      {timeText(x)}
-                    </option>
-                  ))}
-                </select>
-              );
-              return (
-                <li key={key} data-testid="planning-day" className="rounded-md border border-border p-2">
-                  <div className="flex min-h-tap items-center justify-between gap-2">
-                    <span className="text-label first-letter:uppercase">{day}</span>
-                    {w ? (
-                      <button
-                        type="button"
-                        aria-label={t("planning.new.dayOff", { day })}
-                        onClick={() => setWindow(key, null)}
-                        className="min-h-tap min-w-tap shrink-0 rounded-md border border-border text-label text-ink-secondary"
-                      >
-                        ✕
-                      </button>
-                    ) : (
-                      <span className="text-meta text-ink-secondary">{t("planning.new.dayClosed")}</span>
-                    )}
-                  </div>
-                  {w ? (
-                    <>
-                      <div className="mt-1 flex items-center gap-2">
-                        <span className="shrink-0 text-meta text-ink-secondary">{t("planning.new.startBetween")}</span>
-                        {timeSelect(w.from, t("planning.new.startFrom", { day }), (m) => setWindow(key, { ...w, from: m }))}
-                        <span className="shrink-0 text-meta text-ink-secondary">{t("planning.new.startAnd")}</span>
-                        {timeSelect(w.to, t("planning.new.startTo", { day }), (m) => setWindow(key, { ...w, to: m }))}
-                      </div>
-                      <p className="mt-1 text-meta text-ink-secondary">
-                        {t("planning.new.startSpan", {
-                          from: timeText(w.from),
-                          end: timeText((windowEnd(w) + duration) % 1440),
-                        })}
-                      </p>
-                    </>
-                  ) : null}
-                  <div className="mt-2 grid grid-cols-2 gap-2">
-                    {!w && (
-                      <button
-                        type="button"
-                        onClick={() => setWindow(key, DEFAULT_WINDOW)}
-                        className="min-h-tap rounded-md border border-border px-2 text-label text-ink-primary"
-                      >
-                        {t("planning.new.dayOn")}
-                      </button>
-                    )}
-                    {days.length > 1 && (
-                      <button
-                        type="button"
-                        onClick={() => copyToAll(w)}
-                        className="min-h-tap rounded-md border border-border px-2 text-label text-ink-primary"
-                      >
-                        {t("planning.new.copyAll")}
-                      </button>
-                    )}
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-        </fieldset>
 
         <details className="rounded-md border border-border px-3">
           <summary className="flex min-h-tap cursor-pointer items-center text-label">{t("planning.new.options")}</summary>

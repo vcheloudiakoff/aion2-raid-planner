@@ -5,8 +5,8 @@
 
 use domain::Timestamp;
 use domain::planning::{
-    ENTRIES_MAX, NewDetails, NewEntry, NewPlanning, PlanningError, validate_details,
-    validate_entry, validate_new_planning,
+    ENTRIES_MAX, GridShape, NewDetails, NewEntry, NewGrid, NewPlanning, PlanningError, remap_cells,
+    validate_details, validate_entry, validate_grid, validate_new_planning,
 };
 use sqlx::Connection;
 
@@ -236,6 +236,49 @@ pub async fn update_details(
     write
         .await
         .map_err(db_error("update_details", planning_id))??;
+    planning_view(state, planning_id).await
+}
+
+/// L'organisateur change dates, durée et heures de début. Le type (daté ou semaine type) ne change
+/// pas. Les dispos déjà données sont recalées sur la nouvelle grille par l'heure qu'elles couvrent ;
+/// celles qui tombent hors de la nouvelle grille sont perdues.
+pub async fn update_grid(
+    state: &AppState,
+    planning_id: &str,
+    input: NewGrid,
+) -> Result<PlanningView, Problem> {
+    let now: Timestamp = state.clock.now();
+    let write = async {
+        let mut conn = state.db.write.acquire().await?;
+        let mut tx = conn.begin().await?;
+        let Some(old) = plannings::find(&mut *tx, planning_id).await? else {
+            return Ok(Err(Code::PlanningNotFound.into()));
+        };
+        let grid = match validate_grid(NewGrid {
+            recurring: old.recurring,
+            ..input
+        }) {
+            Ok(g) => g,
+            Err(errors) => return Ok(Err(Problem::fields(errors))),
+        };
+        let shape = GridShape {
+            grid_start: old.grid_start,
+            day_count: old.day_count,
+            slot_count: old.slot_count,
+            slot_minutes: old.slot_minutes,
+        };
+        for entry in plannings::entries(&mut *tx, planning_id).await? {
+            let cells = remap_cells(shape, &grid, &entry.cells);
+            plannings::set_entry_cells(&mut tx, &entry.id, &cells).await?;
+        }
+        plannings::update_grid(&mut tx, planning_id, &grid, now).await?;
+        tx.commit().await?;
+        Ok::<Result<(), Problem>, sqlx::Error>(Ok(()))
+    };
+    write
+        .await
+        .map_err(db_error("update_grid", planning_id))??;
+    tracing::info!(planning = planning_id, "planning grid changed");
     planning_view(state, planning_id).await
 }
 

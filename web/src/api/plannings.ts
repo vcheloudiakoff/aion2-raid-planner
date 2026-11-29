@@ -123,6 +123,20 @@ export function updatePlanningDetails(secret: string, details: PlanningDetails):
   return postJson<Planning>("/api/planning-organizer/settings", details, { linkSecret: secret });
 }
 
+/** Nouvelle grille d'un planning de raid ; le serveur recale les dispos déjà données. */
+export interface GridChange {
+  gridStart: string;
+  dayCount: number;
+  slotCount: number;
+  openCells?: number[];
+  sessionMinutes?: number;
+  startCells?: number[];
+}
+
+export function updatePlanningGrid(secret: string, grid: GridChange): Promise<Planning> {
+  return postJson<Planning>("/api/planning-organizer/grid", grid, { linkSecret: secret });
+}
+
 export function removeEntryAsOrganizer(secret: string, entryId: string): Promise<Planning> {
   return postJson<Planning>("/api/planning-organizer/entry-removal", { entryId }, { linkSecret: secret });
 }

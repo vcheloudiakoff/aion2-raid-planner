@@ -3,7 +3,7 @@
 
 use domain::Timestamp;
 use domain::planning::{
-    SLOT_MINUTES, ValidDetails, ValidEntry, ValidPlanning, decode_cells, encode_cells,
+    SLOT_MINUTES, ValidDetails, ValidEntry, ValidGrid, ValidPlanning, decode_cells, encode_cells,
 };
 use sqlx::SqliteConnection;
 use sqlx::sqlite::SqlitePool;
@@ -95,6 +95,45 @@ pub async fn update_details(
     .execute(conn)
     .await?;
     Ok(done.rows_affected() == 1)
+}
+
+/// Nouvelle grille (dates, durée, heures de début) ; les cases font désormais [`SLOT_MINUTES`].
+pub async fn update_grid(
+    conn: &mut SqliteConnection,
+    id: &str,
+    g: &ValidGrid,
+    now: Timestamp,
+) -> Result<bool, sqlx::Error> {
+    let done = sqlx::query(
+        "UPDATE plannings SET grid_start = ?, day_count = ?, slot_count = ?, slot_minutes = ?, \
+         open_cells = ?, session_minutes = ?, start_cells = ?, updated_at = ? WHERE id = ?",
+    )
+    .bind(g.grid_start)
+    .bind(i64::from(g.day_count))
+    .bind(i64::from(g.slot_count))
+    .bind(i64::from(SLOT_MINUTES))
+    .bind(g.open_cells.as_deref().map(encode_cells))
+    .bind(g.session_minutes.map(i64::from))
+    .bind(g.start_cells.as_deref().map(encode_cells))
+    .bind(now)
+    .bind(id)
+    .execute(conn)
+    .await?;
+    Ok(done.rows_affected() == 1)
+}
+
+/// Remplace les cases d'une inscription (grille changée) sans toucher à sa date de mise à jour.
+pub async fn set_entry_cells(
+    conn: &mut SqliteConnection,
+    id: &str,
+    cells: &[u16],
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE planning_entries SET cells = ? WHERE id = ?")
+        .bind(encode_cells(cells))
+        .bind(id)
+        .execute(conn)
+        .await?;
+    Ok(())
 }
 
 pub async fn delete_planning(conn: &mut SqliteConnection, id: &str) -> Result<bool, sqlx::Error> {
