@@ -19,6 +19,43 @@ export function cellStart(p: Pick<Planning, "gridStart" | "slotCount" | "slotMin
 
 export const cellCount = (p: Pick<Planning, "dayCount" | "slotCount">) => p.dayCount * p.slotCount;
 
+/** Cases ouvertes à l'inscription : toutes, sauf si l'organisateur a fixé des créneaux par jour. */
+export function openCellsOf(p: Pick<Planning, "dayCount" | "slotCount" | "openCells">): Set<number> {
+  return new Set(p.openCells ?? Array.from({ length: cellCount(p) }, (_, i) => i));
+}
+
+/** Rangs ouverts au moins un jour : les autres ne s'affichent pas. */
+export function visibleRows(p: Pick<Planning, "dayCount" | "slotCount" | "openCells">, open = openCellsOf(p)): number[] {
+  const rows: number[] = [];
+  for (let r = 0; r < p.slotCount; r++) {
+    for (let d = 0; d < p.dayCount; d++) {
+      if (open.has(d * p.slotCount + r)) {
+        rows.push(r);
+        break;
+      }
+    }
+  }
+  return rows;
+}
+
+/** Recopie les cases cochées du jour `from` sur tous les autres jours, là où elles sont ouvertes. */
+export function copyDay(
+  p: Pick<Planning, "dayCount" | "slotCount" | "openCells">,
+  selected: ReadonlySet<number>,
+  from: number,
+): Set<number> {
+  const open = openCellsOf(p);
+  const next = new Set<number>();
+  for (let r = 0; r < p.slotCount; r++) {
+    if (!selected.has(from * p.slotCount + r)) continue;
+    for (let d = 0; d < p.dayCount; d++) {
+      const cell = d * p.slotCount + r;
+      if (open.has(cell)) next.add(cell);
+    }
+  }
+  return next;
+}
+
 function fmt(ms: number, lang: string, options: Intl.DateTimeFormatOptions): string {
   return new Intl.DateTimeFormat(lang, options).format(new Date(ms));
 }
@@ -173,11 +210,18 @@ function parseLocalDate(v: string): Date | null {
   return date.getFullYear() === y && date.getMonth() === mo - 1 && date.getDate() === d ? date : null;
 }
 
-/** Cases par jour d'une plage horaire `fromHour` → `toHour` ; `toHour` ≤ `fromHour` passe minuit
- * (18 → 2 = 8 h). Même heure = la journée entière. */
-export function slotCountOf(fromHour: number, toHour: number, slotMinutes = 30): number {
-  const hours = (toHour - fromHour + 24) % 24 || 24;
-  return (hours * 60) / slotMinutes;
+/** Un créneau d'une journée, en minutes depuis minuit local. `to` ≤ `from` passe minuit
+ * (20:00 → 02:00) ; `to` = `from` couvre 24 h. */
+export interface Slot {
+  from: number;
+  to: number;
+}
+
+export const SLOT_MINUTES = 30;
+
+/** Fin du créneau en minutes depuis le minuit du jour, au-delà de 1440 s'il passe minuit. */
+export function slotEnd(s: Slot): number {
+  return s.to > s.from ? s.to : s.to + 1440;
 }
 
 export interface GridChoice {
@@ -185,14 +229,13 @@ export interface GridChoice {
   /** Planning daté : premier et dernier jour, `YYYY-MM-DD` locaux, inclus. */
   fromDate: string;
   toDate: string;
-  fromHour: number;
-  toHour: number;
 }
 
 export interface Grid {
   gridStart: string;
   dayCount: number;
   slotCount: number;
+  openCells?: number[];
 }
 
 /** Lundi de la semaine de `now`, à minuit local. */
@@ -202,9 +245,9 @@ export function mondayOf(now: Date): Date {
   return d;
 }
 
-/** Grille envoyée au serveur, ou la raison du refus. Un planning récurrent part du lundi de la
- * semaine courante : seuls ses jours de semaine s'affichent. */
-export function gridOf(c: GridChoice, now: Date = new Date()): Grid | "dates" | "range" {
+/** Jours du planning (minuit local), ou la raison du refus. Un planning récurrent part du lundi de
+ * la semaine courante : seuls ses jours de semaine s'affichent. */
+export function daysOf(c: GridChoice, now: Date = new Date()): Date[] | "dates" | "range" {
   let first: Date;
   let dayCount: number;
   if (c.recurring) {
@@ -218,10 +261,35 @@ export function gridOf(c: GridChoice, now: Date = new Date()): Grid | "dates" | 
     if (dayCount < 1 || dayCount > DAY_COUNT_MAX) return "range";
     first = from;
   }
-  const start = new Date(first.getFullYear(), first.getMonth(), first.getDate(), c.fromHour);
-  return {
-    gridStart: start.toISOString().replace(/\.\d{3}Z$/, "Z"),
-    dayCount,
-    slotCount: slotCountOf(c.fromHour, c.toHour),
+  return Array.from({ length: dayCount }, (_, d) => new Date(first.getFullYear(), first.getMonth(), first.getDate() + d));
+}
+
+/** Grille envoyée au serveur depuis les créneaux de chaque jour (`slots[d]`, vide = jour fermé), ou
+ * la raison du refus. La grille couvre l'union des créneaux, au plus 24 h ; les cases hors créneau
+ * sont fermées. */
+export function gridOf(c: GridChoice, slots: readonly (readonly Slot[])[], now: Date = new Date()): Grid | "dates" | "range" | "empty" | "span" {
+  const days = daysOf(c, now);
+  if (typeof days === "string") return days;
+  const used = days.map((_, d) => slots[d] ?? []);
+  const all = used.flat();
+  if (all.length === 0) return "empty";
+  const start = Math.min(...all.map((s) => s.from));
+  const end = Math.max(...all.map(slotEnd));
+  if (end - start > 1440) return "span";
+  const slotCount = (end - start) / SLOT_MINUTES;
+  const open = new Set<number>();
+  used.forEach((daySlots, d) => {
+    for (const s of daySlots) {
+      for (let m = s.from; m < slotEnd(s); m += SLOT_MINUTES) open.add(d * slotCount + (m - start) / SLOT_MINUTES);
+    }
+  });
+  const first = days[0];
+  const gridStart = new Date(first.getFullYear(), first.getMonth(), first.getDate(), 0, start);
+  const grid: Grid = {
+    gridStart: gridStart.toISOString().replace(/\.\d{3}Z$/, "Z"),
+    dayCount: days.length,
+    slotCount,
   };
+  if (open.size < days.length * slotCount) grid.openCells = [...open].sort((a, b) => a - b);
+  return grid;
 }

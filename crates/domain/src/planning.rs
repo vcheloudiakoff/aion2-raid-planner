@@ -8,6 +8,10 @@
 //! cases dans son propre fuseau. Une case porte l'indice `d × slot_count + r`. Un planning
 //! `recurring` décrit une semaine type : `grid_start` n'y sert que de référence (lundi), les dates
 //! ne s'affichent pas.
+//!
+//! Chaque jour peut avoir ses propres créneaux (19 h un jour, 20 h le lendemain, deux plages le
+//! samedi…) : la grille couvre alors l'union des plages, et `open_cells` liste les cases ouvertes.
+//! Absent, toutes les cases le sont. Un joueur ne coche que des cases ouvertes.
 
 use std::collections::BTreeSet;
 
@@ -42,8 +46,10 @@ pub enum PlanningError {
     GridInvalid,
     #[error("pseudo is invalid")]
     PseudoInvalid,
-    #[error("a cell is outside the grid")]
+    #[error("a cell is outside the grid or closed")]
     CellsInvalid,
+    #[error("open cells are empty or outside the grid")]
+    OpenCellsInvalid,
 }
 
 /// Chemin camelCase du champ fautif et son erreur.
@@ -66,6 +72,8 @@ pub struct NewPlanning {
     pub grid_start: Timestamp,
     pub day_count: i64,
     pub slot_count: i64,
+    /// Cases ouvertes ; `None` = toutes.
+    pub open_cells: Option<Vec<i64>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,6 +91,8 @@ pub struct ValidPlanning {
     pub grid_start: Timestamp,
     pub day_count: u32,
     pub slot_count: u32,
+    /// Cases ouvertes, triées sans doublon ; `None` = toutes.
+    pub open_cells: Option<Vec<u16>>,
 }
 
 /// Titre : au plus 60 caractères, sans caractère de contrôle ni URL. Vide admis (l'interface affiche
@@ -154,15 +164,34 @@ pub fn validate_new_planning(
     if day_count.is_none() {
         errors.push(("dayCount".into(), PlanningError::GridInvalid));
     }
+    let mut open_cells = None;
+    if let (Some(days), Some(slots), Some(raw)) = (day_count, slot_count, &input.open_cells) {
+        let max = i64::from(cell_count(days, slots));
+        let set: Option<BTreeSet<u16>> = raw
+            .iter()
+            // Borné par `max` ≤ 672.
+            .map(|c| (0..max).contains(c).then_some(*c as u16))
+            .collect();
+        match set {
+            Some(set) if !set.is_empty() => open_cells = Some(set.into_iter().collect()),
+            _ => errors.push(("openCells".into(), PlanningError::OpenCellsInvalid)),
+        }
+    }
     if !errors.is_empty() {
         return Err(errors);
     }
+    // Toutes les cases ouvertes : rien à retenir.
+    let day_count = day_count.unwrap_or(1);
+    let slot_count = slot_count.unwrap_or(1);
+    let open_cells =
+        open_cells.filter(|o: &Vec<u16>| o.len() < cell_count(day_count, slot_count) as usize);
     Ok(ValidPlanning {
         details,
         recurring: input.recurring,
         grid_start: input.grid_start,
-        day_count: day_count.unwrap_or(1),
-        slot_count: slot_count.unwrap_or(1),
+        day_count,
+        slot_count,
+        open_cells,
     })
 }
 
@@ -191,12 +220,14 @@ pub fn cell_count(day_count: u32, slot_count: u32) -> u32 {
     day_count * slot_count
 }
 
-/// Inscription dans une grille de `day_count` jours de `slot_count` cases. Aucune case cochée est
-/// admis : « pas dispo cette semaine » est une réponse.
+/// Inscription dans une grille de `day_count` jours de `slot_count` cases, dont seules `open` sont
+/// ouvertes (`None` = toutes). Aucune case cochée est admis : « pas dispo cette semaine » est une
+/// réponse.
 pub fn validate_entry(
     reference: &ReferenceSet,
     day_count: u32,
     slot_count: u32,
+    open: Option<&[u16]>,
     input: NewEntry,
 ) -> Result<ValidEntry, PlanningErrors> {
     let mut errors = Vec::new();
@@ -222,11 +253,12 @@ pub fn validate_entry(
     let max = i64::from(cell_count(day_count, slot_count));
     let mut cells = BTreeSet::new();
     for c in &input.cells {
-        if !(0..max).contains(c) {
+        // Borné par `max` ≤ 672.
+        let closed = open.is_some_and(|o| o.binary_search(&(*c as u16)).is_err());
+        if !(0..max).contains(c) || closed {
             errors.push(("cells".into(), PlanningError::CellsInvalid));
             break;
         }
-        // Borné par `max` ≤ 672.
         cells.insert(*c as u16);
     }
     if !errors.is_empty() {
@@ -330,6 +362,7 @@ mod tests {
             grid_start: ts(start),
             day_count: 7,
             slot_count,
+            open_cells: None,
         }
     }
 
@@ -348,6 +381,38 @@ mod tests {
                 "{n} {start}"
             );
         }
+    }
+
+    #[test]
+    fn open_cells_rules() {
+        let r = reference();
+        let mut p = planning(4, "2026-11-28T17:00:00Z");
+        p.open_cells = Some(vec![5, 1, 1]);
+        assert_eq!(
+            validate_new_planning(&r, p.clone()).unwrap().open_cells,
+            Some(vec![1, 5])
+        );
+        // Toutes ouvertes : rien à retenir.
+        p.open_cells = Some((0..28).collect());
+        assert_eq!(
+            validate_new_planning(&r, p.clone()).unwrap().open_cells,
+            None
+        );
+        for bad in [vec![], vec![28], vec![-1]] {
+            p.open_cells = Some(bad.clone());
+            let errs = validate_new_planning(&r, p.clone()).unwrap_err();
+            assert_eq!(errs[0].1, PlanningError::OpenCellsInvalid, "{bad:?}");
+        }
+
+        let entry = |cells| NewEntry {
+            pseudo: "Kael".into(),
+            cells,
+            ..Default::default()
+        };
+        let open = [1u16, 5];
+        assert!(validate_entry(&r, 7, 4, Some(&open), entry(vec![5, 1])).is_ok());
+        let closed = validate_entry(&r, 7, 4, Some(&open), entry(vec![2])).unwrap_err();
+        assert_eq!(closed[0].1, PlanningError::CellsInvalid);
     }
 
     #[test]
@@ -378,6 +443,7 @@ mod tests {
             &r,
             7,
             4,
+            None,
             NewEntry {
                 pseudo: "Kael".into(),
                 server: Some("s1".into()),
@@ -395,6 +461,7 @@ mod tests {
             &r,
             7,
             4,
+            None,
             NewEntry {
                 pseudo: "Kael".into(),
                 cells: vec![28],
@@ -411,6 +478,7 @@ mod tests {
             &r,
             7,
             4,
+            None,
             NewEntry {
                 pseudo: "Kael 2".into(),
                 server: Some("zz".into()),
@@ -428,6 +496,7 @@ mod tests {
                 &r,
                 7,
                 4,
+                None,
                 NewEntry {
                     pseudo: "Kael".into(),
                     ..Default::default()

@@ -31,6 +31,8 @@ export interface Planning {
   dayCount: number;
   slotCount: number;
   slotMinutes: number;
+  /** Cases ouvertes, triées ; absent = toutes. */
+  openCells?: number[];
   entries: PlanningEntry[];
 }
 
@@ -46,6 +48,7 @@ export interface CreatePlanning extends PlanningDetails {
   gridStart: string;
   dayCount: number;
   slotCount: number;
+  openCells?: number[];
 }
 
 export interface CreatedPlanning {

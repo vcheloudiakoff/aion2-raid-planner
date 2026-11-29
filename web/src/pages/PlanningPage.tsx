@@ -41,7 +41,7 @@ import { PlanningGrid } from "../components/PlanningGrid";
 import { t, useLang } from "../i18n";
 import { NOTE_MAX, chars, errorText, useFieldErrors } from "../lib/form";
 import { instanceLabel } from "../lib/labels";
-import { bestWindows, counts, dayHeaders, rangeLabel, rangesOf, toCsv, type Window } from "../lib/planningGrid";
+import { bestWindows, copyDay, counts, dayHeaders, openCellsOf, rangeLabel, rangesOf, toCsv, type Window } from "../lib/planningGrid";
 import { readCandidatePrefs, writeCandidatePrefs } from "../lib/storage";
 import { timeZoneLabel } from "../lib/time";
 import { TITLE_MAX } from "./NewPlanning";
@@ -369,8 +369,10 @@ function EntryEditor({ planning, reference, entry, mine, onCancel, onSaved, onRe
     }
   }
 
-  // Toute la journée d'un coup : un toucher sur l'en-tête serait plus discret, mais moins trouvable.
-  const all = planning.dayCount * planning.slotCount;
+  // Toute la semaine d'un coup, puis « recopier un jour » : les deux évitent de tout repeindre.
+  const open = openCellsOf(planning);
+  const days = dayHeaders(planning, lang);
+  const [copyFrom, setCopyFrom] = useState(0);
 
   return (
     <section className="mt-5 rounded-md border border-border p-3" aria-labelledby={`${ids}-h`}>
@@ -480,7 +482,7 @@ function EntryEditor({ planning, reference, entry, mine, onCancel, onSaved, onRe
           <div className="mt-2 flex gap-2">
             <button
               type="button"
-              onClick={() => setCells(new Set(Array.from({ length: all }, (_, i) => i)))}
+              onClick={() => setCells(new Set(open))}
               className="min-h-tap flex-1 rounded-md border border-border px-3 text-label text-ink-primary"
             >
               {t("planning.form.all")}
@@ -493,6 +495,29 @@ function EntryEditor({ planning, reference, entry, mine, onCancel, onSaved, onRe
               {t("planning.form.none")}
             </button>
           </div>
+          {planning.dayCount > 1 && (
+            <div className="mt-2 flex gap-2">
+              <select
+                aria-label={t("planning.form.copyFrom")}
+                value={copyFrom}
+                onChange={(e) => setCopyFrom(Number(e.target.value))}
+                className={`${controlClass.replace("mt-1 ", "")} flex-1`}
+              >
+                {days.map((h, d) => (
+                  <option key={d} value={d}>
+                    {h.date ? `${h.weekday} ${h.date}` : h.long}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => setCells(copyDay(planning, cells, copyFrom))}
+                className="min-h-tap flex-1 rounded-md border border-border px-3 text-label text-ink-primary"
+              >
+                {t("planning.form.copyDay")}
+              </button>
+            </div>
+          )}
           <p className="mt-2 text-meta text-ink-secondary">
             {t("planning.form.selected", { hours: (cells.size * planning.slotMinutes) / 60 })}
           </p>

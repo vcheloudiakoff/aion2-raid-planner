@@ -120,6 +120,7 @@ pub async fn add_entry(
             &reference,
             planning.day_count,
             planning.slot_count,
+            planning.open_cells.as_deref(),
             body.data,
         ) {
             Ok(e) => e,
@@ -165,8 +166,13 @@ pub async fn update_entry(
         let Some(planning) = plannings::find(&mut *tx, planning_id).await? else {
             return Ok(Err(Code::PlanningNotFound.into()));
         };
-        let entry = match validate_entry(&reference, planning.day_count, planning.slot_count, input)
-        {
+        let entry = match validate_entry(
+            &reference,
+            planning.day_count,
+            planning.slot_count,
+            planning.open_cells.as_deref(),
+            input,
+        ) {
             Ok(e) => e,
             Err(errors) => return Ok(Err(Problem::fields(errors))),
         };

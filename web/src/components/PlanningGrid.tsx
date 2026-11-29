@@ -6,11 +6,14 @@
 //   geste : la colonne des heures, elle, défile.
 // - Mode `view` : carte de chaleur, la case est d'autant plus verte que plus d'inscrits y sont
 //   disponibles ; un toucher choisit la case (`onPick`) pour afficher qui est là.
+//
+// Quand l'organisateur a fixé des créneaux par jour, les cases fermées sont grisées et inertes, et
+// les heures fermées tous les jours ne s'affichent pas (un trait plus épais marque le saut).
 
-import { useEffect, useRef, type PointerEvent } from "react";
+import { useEffect, useMemo, useRef, type PointerEvent } from "react";
 import type { Planning } from "../api/plannings";
 import { t, useLang } from "../i18n";
-import { cellStart, dayHeaders, rowLabels, timeLabel } from "../lib/planningGrid";
+import { cellStart, dayHeaders, openCellsOf, rowLabels, timeLabel, visibleRows } from "../lib/planningGrid";
 
 interface BaseProps {
   planning: Planning;
@@ -39,7 +42,11 @@ export function PlanningGrid(props: Props) {
   const lang = useLang();
   const { planning: p } = props;
   const headers = dayHeaders(p, lang);
-  const rows = rowLabels(p, lang);
+  const labels = rowLabels(p, lang);
+  const open = useMemo(() => openCellsOf(p), [p]);
+  const rows = useMemo(() => visibleRows(p, open), [p, open]);
+  const openRef = useRef(open);
+  openRef.current = open;
   const paint = useRef<{ value: boolean; current: Set<number> } | null>(null);
   const editRef = useRef(props.mode === "edit" ? props : null);
   editRef.current = props.mode === "edit" ? props : null;
@@ -59,7 +66,7 @@ export function PlanningGrid(props: Props) {
   function apply(cell: number) {
     const state = paint.current;
     const edit = editRef.current;
-    if (!state || !edit) return;
+    if (!state || !edit || !openRef.current.has(cell)) return;
     if (state.current.has(cell) === state.value) return;
     const next = new Set(state.current);
     if (state.value) next.add(cell);
@@ -70,7 +77,7 @@ export function PlanningGrid(props: Props) {
 
   function down(e: PointerEvent<HTMLButtonElement>, cell: number) {
     const edit = editRef.current;
-    if (!edit || e.button > 0) return;
+    if (!edit || e.button > 0 || !openRef.current.has(cell)) return;
     e.preventDefault();
     // Le doigt est capturé par la case de départ : la case survolée se retrouve par position.
     e.currentTarget.releasePointerCapture?.(e.pointerId);
@@ -93,7 +100,7 @@ export function PlanningGrid(props: Props) {
       <div
         role="grid"
         aria-label={t(props.mode === "edit" ? "planning.grid.editLabel" : "planning.grid.viewLabel")}
-        aria-rowcount={p.slotCount + 1}
+        aria-rowcount={rows.length + 1}
         onPointerMove={props.mode === "edit" ? move : undefined}
         className="grid min-w-max select-none"
         style={{ gridTemplateColumns: columns }}
@@ -112,14 +119,16 @@ export function PlanningGrid(props: Props) {
             </div>
           ))}
         </div>
-        {rows.map((label, r) => {
-          const fullHour = label.endsWith(":00");
+        {rows.map((r, i) => {
+          const label = labels[r];
+          const jump = i > 0 && rows[i - 1] !== r - 1;
+          const fullHour = label.endsWith(":00") || jump;
           return (
             <div key={r} role="row" className="contents">
               <div
                 role="rowheader"
                 className={`sticky left-0 z-10 bg-surface-raised pr-1 text-right text-meta leading-none text-ink-secondary ${
-                  fullHour ? "border-t border-border pt-0.5" : ""
+                  jump ? "border-t-4 border-border pt-0.5" : fullHour ? "border-t border-border pt-0.5" : ""
                 }`}
               >
                 {fullHour ? label : <span className="sr-only">{label}</span>}
@@ -128,7 +137,18 @@ export function PlanningGrid(props: Props) {
                 const cell = d * p.slotCount + r;
                 const time = timeLabel(cellStart(p, cell), lang);
                 const day = h.long;
-                const top = fullHour ? "border-t border-t-border" : "border-t border-t-border/40";
+                const top = jump ? "border-t-4 border-t-border" : fullHour ? "border-t border-t-border" : "border-t border-t-border/40";
+                if (!open.has(cell)) {
+                  return (
+                    <div
+                      key={d}
+                      role="gridcell"
+                      aria-disabled="true"
+                      aria-label={t("planning.grid.closed", { day, time })}
+                      className={`h-6 border-l border-l-border ${top} bg-[repeating-linear-gradient(135deg,var(--surface-raised)_0_4px,var(--border)_4px_5px)]`}
+                    />
+                  );
+                }
                 if (props.mode === "edit") {
                   const on = props.selected.has(cell);
                   return (

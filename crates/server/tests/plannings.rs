@@ -234,3 +234,50 @@ async fn refusals() {
     let (res, _) = send(&router, Method::GET, "/api/plannings/short").await;
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn open_cells() {
+    let state = memory_state("plannings_open_cells").await;
+    let router = fixture_router(state.clone());
+
+    // Grille 2 jours × 4 cases : jour 0 entier, jour 1 seulement ses deux dernières cases.
+    let grid = json!({"dayCount": 2, "slotCount": 4, "openCells": [7, 0, 1, 2, 3, 6, 6]});
+    let (status, created) = create(&router, &state, grid).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let id = created["planningId"].as_str().unwrap().to_owned();
+    let (_, text) = send(&router, Method::GET, &format!("/api/plannings/{id}")).await;
+    let public: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(public["openCells"], json!([0, 1, 2, 3, 6, 7]));
+
+    let (status, p) = add(
+        &router,
+        &state,
+        &id,
+        json!({"pseudo": "Kael", "cells": [4]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(p["fields"]["cells"], "planning.cells_invalid");
+    let (status, _) = add(
+        &router,
+        &state,
+        &id,
+        json!({"pseudo": "Kael", "cells": [3, 6]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    // Toutes ouvertes : la grille n'en garde pas la liste.
+    let all = json!({"dayCount": 1, "slotCount": 2, "openCells": [0, 1]});
+    let (_, created) = create(&router, &state, all).await;
+    let id = created["planningId"].as_str().unwrap();
+    let (_, text) = send(&router, Method::GET, &format!("/api/plannings/{id}")).await;
+    assert!(!text.contains("openCells"), "{text}");
+
+    for bad in [json!([]), json!([8])] {
+        let grid = json!({"dayCount": 2, "slotCount": 4, "openCells": bad});
+        let (status, p) = create(&router, &state, grid).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(p["fields"]["openCells"], "planning.grid_invalid");
+    }
+}
