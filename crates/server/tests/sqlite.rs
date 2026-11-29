@@ -106,3 +106,72 @@ async fn timestamp_round_trips_as_canonical_text() {
         .await;
     assert!(bad.is_err(), "non-canonical text is rejected on decode");
 }
+
+/// 0007 reconstruit `plannings` : un planning de 30 min et ses inscriptions passent intacts, la
+/// cascade vers `planning_entries` tient toujours et les clés étrangères restent actives.
+#[tokio::test]
+async fn planning_rebuild_keeps_entries_and_cascade() {
+    use sqlx::migrate::Migrator;
+    use std::borrow::Cow;
+
+    let db = Db::open(sqlite::shared_memory_options("planning_rebuild"))
+        .await
+        .unwrap();
+    let before = Migrator {
+        migrations: Cow::Owned(
+            sqlite::MIGRATOR
+                .iter()
+                .filter(|m| m.version < 7)
+                .cloned()
+                .collect(),
+        ),
+        ..Migrator::DEFAULT
+    };
+    before.run(&db.write).await.unwrap();
+    let now = "2026-11-28T10:00:00Z";
+    sqlx::query(
+        "INSERT INTO plannings (id, organizer_hash, recurring, grid_start, day_count, slot_count, \
+         slot_minutes, created_at, updated_at) VALUES (?, ?, 0, ?, 7, 48, 30, ?, ?)",
+    )
+    .bind("p".repeat(22))
+    .bind(vec![1u8; 32])
+    .bind(now)
+    .bind(now)
+    .bind(now)
+    .execute(&db.write)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO planning_entries (id, planning_id, edit_hash, pseudo, cells, created_at, \
+         updated_at) VALUES (?, ?, ?, 'Kael', '0,1', ?, ?)",
+    )
+    .bind("e".repeat(22))
+    .bind("p".repeat(22))
+    .bind(vec![2u8; 32])
+    .bind(now)
+    .bind(now)
+    .execute(&db.write)
+    .await
+    .unwrap();
+
+    db.migrate().await.unwrap();
+
+    assert_eq!(pragma(&db.write, "foreign_keys").await, "1");
+    let (minutes, cells): (i64, String) = sqlx::query_as(
+        "SELECT p.slot_minutes, e.cells FROM plannings p JOIN planning_entries e \
+         ON e.planning_id = p.id",
+    )
+    .fetch_one(&db.write)
+    .await
+    .unwrap();
+    assert_eq!((minutes, cells.as_str()), (30, "0,1"));
+    sqlx::query("DELETE FROM plannings")
+        .execute(&db.write)
+        .await
+        .unwrap();
+    let (n,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM planning_entries")
+        .fetch_one(&db.write)
+        .await
+        .unwrap();
+    assert_eq!(n, 0, "la cascade suit la table reconstruite");
+}

@@ -38,6 +38,27 @@ export function visibleRows(p: Pick<Planning, "dayCount" | "slotCount" | "openCe
   return rows;
 }
 
+/** Coche les cases ouvertes du jour `day`, rangs `from` (inclus) à `to` (exclu). `added` compte
+ * les cases ouvertes de la plage : 0 = plage entièrement fermée ce jour-là. */
+export function addRange(
+  p: Pick<Planning, "dayCount" | "slotCount" | "openCells">,
+  selected: ReadonlySet<number>,
+  day: number,
+  from: number,
+  to: number,
+): { next: Set<number>; added: number } {
+  const open = openCellsOf(p);
+  const next = new Set(selected);
+  let added = 0;
+  for (let r = Math.max(0, from); r < Math.min(to, p.slotCount); r++) {
+    const cell = day * p.slotCount + r;
+    if (!open.has(cell)) continue;
+    next.add(cell);
+    added += 1;
+  }
+  return { next, added };
+}
+
 /** Recopie les cases cochées du jour `from` sur tous les autres jours, là où elles sont ouvertes. */
 export function copyDay(
   p: Pick<Planning, "dayCount" | "slotCount" | "openCells">,
@@ -153,6 +174,14 @@ export function bestWindows(p: Planning, length: number, limit = 5): Window[] {
   return picked;
 }
 
+/** Durée lisible : « 45 min », « 2 h », « 3 h 45 ». */
+export function durationText(minutes: number): string {
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  if (h === 0) return `${m} min`;
+  return m === 0 ? `${h} h` : `${h} h ${String(m).padStart(2, "0")}`;
+}
+
 /** Libellé d'une plage : « sam. 28/11 21:00 – 23:00 ». */
 export function rangeLabel(p: Planning, range: Range, lang: string, headers = dayHeaders(p, lang)): string {
   const h = headers[range.day];
@@ -217,7 +246,8 @@ export interface Slot {
   to: number;
 }
 
-export const SLOT_MINUTES = 30;
+/** Durée d'une case des nouveaux plannings (les plus anciens gardent 30). */
+export const SLOT_MINUTES = 15;
 
 /** Fin du créneau en minutes depuis le minuit du jour, au-delà de 1440 s'il passe minuit. */
 export function slotEnd(s: Slot): number {

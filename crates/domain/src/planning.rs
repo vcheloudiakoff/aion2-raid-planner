@@ -1,4 +1,4 @@
-//! Planning de disponibilités : une semaine de sept jours découpée en cases d'une demi-heure, où
+//! Planning de disponibilités : une semaine de sept jours découpée en cases d'un quart d'heure, où
 //! chaque joueur coche les cases où il peut jouer. Sans verrouillage ni composition : l'outil montre
 //! les recouvrements, l'organisateur tranche.
 //!
@@ -23,9 +23,9 @@ use crate::validate;
 pub const WEEK_DAYS: u32 = 7;
 /// Jours au plus d'un planning daté.
 pub const DAY_COUNT_MAX: u32 = 14;
-/// Durée d'une case, en minutes.
-pub const SLOT_MINUTES: u32 = 30;
-/// Cases par jour : de 1 (une demi-heure) à 48 (la journée entière).
+/// Durée d'une case des nouveaux plannings, en minutes (les plus anciens gardent 30).
+pub const SLOT_MINUTES: u32 = 15;
+/// Cases par jour : de 1 (un quart d'heure) à 96 (la journée entière).
 pub const SLOT_COUNT_MAX: u32 = 24 * 60 / SLOT_MINUTES;
 /// Titre : au plus 60 caractères.
 pub const TITLE_MAX_CHARS: usize = 60;
@@ -137,7 +137,7 @@ pub fn validate_details(
 }
 
 /// Création : réglages, puis grille. `grid_start` tombe sur un quart d'heure pile (tous les fuseaux
-/// usuels le sont) ; `slot_count` entre 1 et 48 ; `day_count` vaut 7 pour un planning récurrent, 1 à
+/// usuels le sont) ; `slot_count` entre 1 et 96 ; `day_count` vaut 7 pour un planning récurrent, 1 à
 /// 14 pour un planning daté.
 pub fn validate_new_planning(
     reference: &ReferenceSet,
@@ -169,7 +169,7 @@ pub fn validate_new_planning(
         let max = i64::from(cell_count(days, slots));
         let set: Option<BTreeSet<u16>> = raw
             .iter()
-            // Borné par `max` ≤ 672.
+            // Borné par `max` ≤ 1344.
             .map(|c| (0..max).contains(c).then_some(*c as u16))
             .collect();
         match set {
@@ -253,7 +253,7 @@ pub fn validate_entry(
     let max = i64::from(cell_count(day_count, slot_count));
     let mut cells = BTreeSet::new();
     for c in &input.cells {
-        // Borné par `max` ≤ 672.
+        // Borné par `max` ≤ 1344.
         let closed = open.is_some_and(|o| o.binary_search(&(*c as u16)).is_err());
         if !(0..max).contains(c) || closed {
             errors.push(("cells".into(), PlanningError::CellsInvalid));
@@ -370,10 +370,10 @@ mod tests {
     fn grid_bounds() {
         let r = reference();
         assert!(validate_new_planning(&r, planning(1, "2026-11-28T17:00:00Z")).is_ok());
-        assert!(validate_new_planning(&r, planning(48, "2026-11-28T17:45:00Z")).is_ok());
+        assert!(validate_new_planning(&r, planning(96, "2026-11-28T17:45:00Z")).is_ok());
         for (n, start) in [
             (0, "2026-11-28T17:00:00Z"),
-            (49, "2026-11-28T17:00:00Z"),
+            (97, "2026-11-28T17:00:00Z"),
             (4, "2026-11-28T17:10:00Z"),
         ] {
             assert!(

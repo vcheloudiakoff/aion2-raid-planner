@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Planning } from "../api/plannings";
-import { bestWindows, cellStart, copyDay, counts, gridOf, mondayOf, rangesOf, toCsv, visibleRows } from "./planningGrid";
+import { addRange, bestWindows, durationText, cellStart, copyDay, counts, gridOf, mondayOf, rangesOf, toCsv, visibleRows } from "./planningGrid";
 
 function planning(entries: Planning["entries"], patch: Partial<Planning> = {}): Planning {
   return {
@@ -61,6 +61,10 @@ describe("grille", () => {
   });
 });
 
+it("écrit une durée en heures et minutes", () => {
+  expect([45, 120, 225].map(durationText)).toEqual(["45 min", "2 h", "3 h 45"]);
+});
+
 describe("cases ouvertes", () => {
   it("masque les rangs fermés tous les jours et recopie un jour sur les autres", () => {
     // 2 jours × 4 rangs : jour 0 rangs 0-1, jour 1 rangs 1 et 3 ; le rang 2 n'est ouvert nulle part.
@@ -68,6 +72,14 @@ describe("cases ouvertes", () => {
     expect(visibleRows(p)).toEqual([0, 1, 3]);
     expect([...copyDay(p, new Set([0, 1]), 0)].sort()).toEqual([0, 1, 5]);
     expect([...copyDay(planning([]), new Set([1, 3]), 0)].sort()).toEqual([1, 3, 5, 7]);
+  });
+
+  it("coche une plage sur les seules cases ouvertes du jour", () => {
+    const p = planning([], { openCells: [0, 1, 5, 7] });
+    const { next, added } = addRange(p, new Set([0]), 1, 0, 4);
+    expect(added).toBe(2);
+    expect([...next].sort()).toEqual([0, 5, 7]);
+    expect(addRange(p, new Set(), 1, 0, 1).added).toBe(0);
   });
 });
 
@@ -78,7 +90,7 @@ describe("création", () => {
   it("borne la période datée", () => {
     const evening = [{ from: h(18), to: h(2) }];
     const g = gridOf(dated, Array(8).fill(evening));
-    expect(g).toMatchObject({ dayCount: 8, slotCount: 16 });
+    expect(g).toMatchObject({ dayCount: 8, slotCount: 32 });
     expect(g).not.toHaveProperty("openCells");
     if (typeof g !== "string") expect(new Date(g.gridStart).getHours()).toBe(18);
     expect(gridOf({ ...dated, toDate: "2026-11-27" }, [evening])).toBe("range");
@@ -98,12 +110,12 @@ describe("création", () => {
       [{ from: h(20) + 30, to: h(21) + 30 }],
     ]);
     if (typeof g === "string") throw new Error(g);
-    expect(g.slotCount).toBe(8);
+    expect(g.slotCount).toBe(16);
     expect(new Date(g.gridStart).getHours()).toBe(19);
-    expect(g.openCells).toEqual([0, 1, 2, 3, 6, 7, 11, 12]);
+    expect(g.openCells).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 12, 13, 14, 15, 22, 23, 24, 25]);
     // Un jour fermé, un créneau qui passe minuit.
     const night = gridOf(one, [[], [{ from: h(23), to: h(1) }]]);
-    expect(night).toMatchObject({ slotCount: 4, openCells: [4, 5, 6, 7] });
+    expect(night).toMatchObject({ slotCount: 8, openCells: [8, 9, 10, 11, 12, 13, 14, 15] });
     // Plus de 24 h entre le premier début et la dernière fin.
     expect(gridOf(one, [[{ from: h(8), to: h(10) }], [{ from: h(20), to: h(9) }]])).toBe("span");
   });
@@ -112,6 +124,6 @@ describe("création", () => {
     const saturday = new Date(2026, 10, 28, 15);
     expect(mondayOf(saturday).getDate()).toBe(23);
     const g = gridOf({ recurring: true, fromDate: "", toDate: "" }, Array(7).fill([{ from: h(20), to: h(23) }]), saturday);
-    expect(g).toMatchObject({ dayCount: 7, slotCount: 6 });
+    expect(g).toMatchObject({ dayCount: 7, slotCount: 12 });
   });
 });

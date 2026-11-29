@@ -38,10 +38,11 @@ import { CopyChip } from "../components/CopyChip";
 import { DeadLink } from "../components/DeadLink";
 import { DiscordField, NoteField, controlClass, labelClass } from "../components/EventFields";
 import { PlanningGrid } from "../components/PlanningGrid";
+import { MyRanges, RangeAdder } from "../components/PlanningRanges";
 import { t, useLang } from "../i18n";
 import { NOTE_MAX, chars, errorText, useFieldErrors } from "../lib/form";
 import { instanceLabel } from "../lib/labels";
-import { bestWindows, copyDay, counts, dayHeaders, openCellsOf, rangeLabel, rangesOf, toCsv, type Window } from "../lib/planningGrid";
+import { bestWindows, copyDay, durationText, counts, dayHeaders, openCellsOf, rangeLabel, rangesOf, toCsv, type Window } from "../lib/planningGrid";
 import { readCandidatePrefs, writeCandidatePrefs } from "../lib/storage";
 import { timeZoneLabel } from "../lib/time";
 import { TITLE_MAX } from "./NewPlanning";
@@ -475,7 +476,10 @@ function EntryEditor({ planning, reference, entry, mine, onCancel, onSaved, onRe
 
         <div>
           <p className={labelClass}>{t("planning.form.cells")}</p>
-          <p className="mt-1 text-meta text-ink-secondary">{t("planning.form.cellsHint")}</p>
+          <p className="mt-1 text-meta text-ink-secondary">{t("planning.form.cellsHint", { minutes: planning.slotMinutes })}</p>
+          <div className="mt-2">
+            <RangeAdder planning={planning} selected={cells} onChange={setCells} />
+          </div>
           <div className="mt-2">
             <PlanningGrid mode="edit" planning={planning} selected={cells} onChange={setCells} />
           </div>
@@ -518,8 +522,9 @@ function EntryEditor({ planning, reference, entry, mine, onCancel, onSaved, onRe
               </button>
             </div>
           )}
+          <MyRanges planning={planning} selected={cells} onChange={setCells} />
           <p className="mt-2 text-meta text-ink-secondary">
-            {t("planning.form.selected", { hours: (cells.size * planning.slotMinutes) / 60 })}
+            {t("planning.form.selected", { duration: durationText(cells.size * planning.slotMinutes) })}
           </p>
           {errorLine("cells")}
         </div>
@@ -588,7 +593,8 @@ function EntryEditor({ planning, reference, entry, mine, onCancel, onSaved, onRe
   );
 }
 
-const DURATIONS = [1, 2, 3, 4, 5, 6];
+/** Durées proposées pour les meilleurs créneaux, en minutes. */
+const DURATIONS = [30, 60, 90, 120, 150, 180, 240];
 
 function Overview({ planning: p, reference }: { planning: Planning; reference: ReferenceSet | null }) {
   const lang = useLang();
@@ -660,11 +666,15 @@ function Overview({ planning: p, reference }: { planning: Planning; reference: R
               }}
               className="min-h-tap rounded-md border border-border bg-surface-sunken px-2 text-body text-ink-primary"
             >
-              {DURATIONS.filter((n) => n <= p.slotCount).map((n) => (
-                <option key={n} value={n}>
-                  {t("planning.best.hours", { hours: (n * p.slotMinutes) / 60 })}
-                </option>
-              ))}
+              {DURATIONS.map((m) => m / p.slotMinutes)
+                .filter((n) => Number.isInteger(n) && n <= p.slotCount)
+                .concat(DURATIONS.includes(length * p.slotMinutes) ? [] : [length])
+                .sort((a, b) => a - b)
+                .map((n) => (
+                  <option key={n} value={n}>
+                    {durationText(n * p.slotMinutes)}
+                  </option>
+                ))}
             </select>
           </label>
           {windows.length === 0 ? (

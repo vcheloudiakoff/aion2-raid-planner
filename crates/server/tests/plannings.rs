@@ -82,7 +82,7 @@ async fn full_flow() {
     assert_eq!(public["title"], "Ludra du week-end");
     assert_eq!(public["slotCount"], 16);
     assert_eq!(public["dayCount"], 7);
-    assert_eq!(public["slotMinutes"], 30);
+    assert_eq!(public["slotMinutes"], 15);
     assert_eq!(public["gridStart"], "2026-11-28T17:00:00Z");
     assert_eq!(public["entries"], json!([]));
 
@@ -194,7 +194,7 @@ async fn refusals() {
     let state = memory_state("plannings_refusals").await;
     let router = fixture_router(state.clone());
 
-    let (status, p) = create(&router, &state, json!({"slotCount": 49})).await;
+    let (status, p) = create(&router, &state, json!({"slotCount": 97})).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(p["fields"]["slotCount"], "planning.grid_invalid");
 
